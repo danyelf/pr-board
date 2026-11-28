@@ -148,3 +148,4 @@ button.small { padding: 3px 10px; font-size: 13px; border-radius: 6px; border: 1
 .gave-up-hint { margin: 6px 0; font-size: 14px; }
 .stuck-line { margin: 6px 0; font-size: 14px; }
 .stuck-line .confirm button { margin-left: 4px; }
+.rebase-line { margin: 6px 0; font-size: 14px; }

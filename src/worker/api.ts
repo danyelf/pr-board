@@ -139,7 +139,9 @@ function answerInput(b: Record<string, unknown>): AnswerInput {
   if (!isObject(choices) || Object.values(choices).some((c) => typeof c !== 'string')) throw new BadRequest('"choices" must map question numbers to text');
   const note = b.note ?? '';
   if (typeof note !== 'string') throw new BadRequest('"note" must be text');
-  return { version: int(b, 'version'), choices: choices as Record<string, string>, approval: strOrNull(b, 'approval'), note };
+  const rebase = b.rebase ?? false;
+  if (typeof rebase !== 'boolean') throw new BadRequest('"rebase" must be true or false');
+  return { version: int(b, 'version'), choices: choices as Record<string, string>, approval: strOrNull(b, 'approval'), note, rebase };
 }
 
 async function status(env: Env, deps: ApiDeps, b: Record<string, unknown>): Promise<Response> {

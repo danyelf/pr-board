@@ -11,6 +11,7 @@ export function describe(record: WorkRecord, answers: AnswerRow[]): string {
       if (choice !== undefined) lines.push(`  ${q.n}. ${q.text} → ${choice}`);
     }
     if (a.approval) lines.push(`  Approval: ${a.approval}`);
+    if (a.rebase) lines.push('  Rebase request: rebase the PR onto its base branch, as the pr-status skill says for a rebase request');
     if (a.note) lines.push(`  Note: ${a.note.split('\n').join('\n    ')}`);
   }
   return lines.join('\n');

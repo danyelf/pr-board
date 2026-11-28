@@ -118,6 +118,7 @@ Act on each answer:
 | a note asking to move a question to an issue | File a new issue holding the question, its choices, any screenshots and a link back to the PR. Say in the next status that the question moved to the new issue. Don't start work on the new issue. |
 | **file an issue** on a question (answers sent before "other: see note" existed) | Take the default, then file the question as a new issue, as in the row above. |
 | a note with no choices | Read it and act on it. It doesn't change the gate or the state by itself. |
+| **Rebase request** (he pressed "Rebase on the Mac" on a prepped card that has fallen behind its base branch) | Do only this: fetch and rebase the PR's branch onto its base branch. Resolve conflicts only when the resolution is mechanical (both sides kept, nothing to choose between); otherwise `git rebase --abort` and end `--gate prep --state paused` with a question naming the files and the choice. Typecheck and run the tests; if they fail, push nothing and end paused saying what failed. Push with `--force-with-lease`. After resolved conflicts, post a short PR comment listing them; after a clean rebase, no comment and no new review. End with `--gate prep --state complete` and an `--ask` saying what happened ("Rebased onto main, no conflicts; tests pass"), so the board checks the new head commit. |
 
 Read the note whatever the choices say; it can change what they mean.
 

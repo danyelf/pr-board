@@ -211,6 +211,34 @@ describe('boxes', () => {
   });
 });
 
+describe('the rebase button', () => {
+  const r = { ...toolsState.record };
+  const offer = (over: Partial<Facts>, answers: AnswerRow[] = []) => only([r], answers.map((a) => ({ ...a, workId: r.id, version: r.version })), [{ ...toolsState.facts, ...over }]).rebase;
+
+  it('is offered when prep is complete and the PR is behind its base branch or conflicts with it, naming the base', () => {
+    expect(offer({ behindBase: true })).toEqual({ base: 'main' });
+    expect(offer({ mergeState: 'BEHIND', baseRef: 'develop' })).toEqual({ base: 'develop' });
+    expect(offer({ mergeState: 'DIRTY', baseRef: 'main' })).toEqual({ base: 'main' });
+  });
+
+  it('is not offered for any other reason, or when the PR is ready to merge', () => {
+    expect(offer({})).toBeNull();
+    expect(offer({ checks: 'FAILURE', mergeState: 'UNSTABLE' })).toBeNull();
+    expect(offer({ headSha: 'something-newer', behindBase: true })).toBeNull();
+  });
+
+  it('is not offered before prep is complete', () => {
+    const working = { ...r, state: 'working' as const };
+    expect(only([working], [], [{ ...toolsState.facts, behindBase: true }]).rebase).toBeNull();
+  });
+
+  it('is not offered while an answer is on its way, and is offered again once a session gave up on it', () => {
+    expect(offer({ behindBase: true }, [answer({ at: ago(1), rebase: true, note: 'Rebase onto main' })])).toBeNull();
+    expect(offer({ behindBase: true }, [answer({ at: ago(30), claimedAt: ago(29), claimedBy: 'service' })])).toBeNull();
+    expect(offer({ behindBase: true }, [answer({ at: ago(30), claimedAt: ago(29), claimedBy: 'service', gaveUpAt: ago(5) })])).toEqual({ base: 'main' });
+  });
+});
+
 describe('tags', () => {
   const tag = (over: Partial<WorkRecord>) => only([record(over)], [], [facts()]).tag;
   it('says working at every gate, since the gate line names the gate', () => {

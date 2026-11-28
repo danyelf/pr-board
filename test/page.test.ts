@@ -79,7 +79,7 @@ function card(over: Partial<CardView> = {}): CardView {
       { n: 1, text: 'Pin colour?', choices: ['gold', 'grey'], defaultChoice: 'gold' },
       { n: 2, text: 'Where?', choices: ['top', 'bottom', 'other: see note'], defaultChoice: 'bottom' },
     ],
-    approval: null, noteLabel: 'Note', answerState: null, lastAnswer: null, gaveUpHint: null, stuck: null,
+    approval: null, noteLabel: 'Note', answerState: null, lastAnswer: null, gaveUpHint: null, stuck: null, rebase: null,
     links: { pr: 'https://github.com/o/r/pull/5', issue: null, preview: null, merge: null },
     screenshots: [], labels: { add: [], remove: [] },
     ...over,
@@ -160,14 +160,14 @@ describe('the answer form', () => {
   it('turns the form into the answer the board takes', () => {
     const c = card({ approval: { choices: ['looks good, prep for merge', 'needs changes'], defaultChoice: 'looks good, prep for merge' } });
     const s = { choices: { '1': 'grey', '2': 'other: see note' }, approval: 'needs changes', note: 'fix the check', touched: true };
-    expect(toAnswer(c, s)).toEqual({ version: 3, choices: { '1': 'grey', '2': 'other: see note' }, approval: 'needs changes', note: 'fix the check' });
+    expect(toAnswer(c, s)).toEqual({ version: 3, choices: { '1': 'grey', '2': 'other: see note' }, approval: 'needs changes', note: 'fix the check', rebase: false });
   });
 
   it('sends only the note once the questions have been answered', () => {
     const c = card({ answerState: 'awaiting-pickup', lastAnswer: { at: '2026-11-20T11:59:00.000Z', note: '', choices: { '1': 'gold' }, approval: null } });
     expect(offersQuestions(c)).toBe(false);
     const s = { choices: { '1': 'grey' }, approval: null, note: 'and also this', touched: true };
-    expect(toAnswer(c, s)).toEqual({ version: 3, choices: {}, approval: null, note: 'and also this' });
+    expect(toAnswer(c, s)).toEqual({ version: 3, choices: {}, approval: null, note: 'and also this', rebase: false });
   });
 
   it('offers the whole form again, with defaults, after a session gave up, and shows where its output is', () => {
@@ -179,10 +179,10 @@ describe('the answer form', () => {
     expect(offersQuestions(c)).toBe(true);
     const s = initialForm(c);
     expect(s).toEqual({ choices: { '1': 'gold', '2': 'bottom' }, approval: 'approve, build it', note: '', touched: false });
-    expect(toAnswer(c, s)).toEqual({ version: 3, choices: { '1': 'gold', '2': 'bottom' }, approval: 'approve, build it', note: '' });
+    expect(toAnswer(c, s)).toEqual({ version: 3, choices: { '1': 'gold', '2': 'bottom' }, approval: 'approve, build it', note: '', rebase: false });
 
     const { doc } = fakeDoc();
-    const node = drawCard(doc, c, s, { send: () => {}, changed: () => {}, reload: () => {}, startAgain: () => {} }, new Date('2026-11-20T12:00:00.000Z')) as unknown as FakeElement;
+    const node = drawCard(doc, c, s, { send: () => {}, changed: () => {}, reload: () => {}, startAgain: () => {}, rebase: () => {} }, new Date('2026-11-20T12:00:00.000Z')) as unknown as FakeElement;
     const radios = walk(node).filter((e) => e.tag === 'input' && e.attrs.type === 'radio');
     expect(radios.map((r) => r.attrs.value)).toEqual(['gold', 'grey', 'top', 'bottom', 'other: see note', 'approve, build it', 'needs changes']);
     expect(walk(node).filter((e) => e.attrs['data-role'] === 'gave-up-hint').map(textOf)).toEqual(['Its output is the newest o-r-5-*.log']);
@@ -194,7 +194,7 @@ describe('the answer form', () => {
       boxes: [{ gate: 'design', look: 'approved', round: null }, { gate: 'implementation', look: 'now', round: 2 }, { gate: 'prep', look: 'on-hold', round: null }],
     });
     const { doc } = fakeDoc();
-    const node = drawCard(doc, c, initialForm(c), { send: () => {}, changed: () => {}, reload: () => {}, startAgain: () => {} }, new Date('2026-11-20T12:00:00.000Z')) as unknown as FakeElement;
+    const node = drawCard(doc, c, initialForm(c), { send: () => {}, changed: () => {}, reload: () => {}, startAgain: () => {}, rebase: () => {} }, new Date('2026-11-20T12:00:00.000Z')) as unknown as FakeElement;
     const boxes = walk(node).filter((e) => (e.attrs.class ?? '').startsWith('box '));
     expect(boxes.map((b) => b.attrs.class)).toEqual(['box look-approved', 'box look-now tone-claude', 'box look-on-hold']);
     expect(boxes.map(textOf)).toEqual(['Design ✓', 'Build1 questionround 2', 'Prep']);
@@ -207,7 +207,7 @@ describe('the answer form', () => {
   it('offers no note box when the session seems to be gone, since a note would wait for nobody', () => {
     const c = card({ questions: [], sessionGone: true, tag: 'working, nothing since' });
     const { doc } = fakeDoc();
-    const node = drawCard(doc, c, initialForm(c), { send: () => {}, changed: () => {}, reload: () => {}, startAgain: () => {} }, new Date('2026-11-20T12:00:00.000Z')) as unknown as FakeElement;
+    const node = drawCard(doc, c, initialForm(c), { send: () => {}, changed: () => {}, reload: () => {}, startAgain: () => {}, rebase: () => {} }, new Date('2026-11-20T12:00:00.000Z')) as unknown as FakeElement;
     expect(walk(node).some((e) => e.tag === 'textarea')).toBe(false);
     expect(walk(node).some((e) => e.attrs['data-role'] === 'send')).toBe(false);
   });
@@ -219,7 +219,7 @@ describe('the answer form', () => {
       stuck: { claimedAt: new Date(now.getTime() - 4 * 3600_000).toISOString(), quietSince: new Date(now.getTime() - 3 * 3600_000).toISOString() },
     });
     const { doc } = fakeDoc();
-    const node = drawCard(doc, c, initialForm(c), { send: () => {}, changed: () => {}, reload: () => {}, startAgain: () => {} }, now) as unknown as FakeElement;
+    const node = drawCard(doc, c, initialForm(c), { send: () => {}, changed: () => {}, reload: () => {}, startAgain: () => {}, rebase: () => {} }, now) as unknown as FakeElement;
     const line = walk(node).find((e) => e.attrs['data-role'] === 'stuck')!;
     expect(textOf(line)).toMatch(/^A session picked up your answers at \d\d:\d\d and nothing has come from it for 3 h\. Start again on the Mac/);
     const start = walk(line).find((e) => e.attrs['data-role'] === 'start-again')!;
@@ -230,8 +230,24 @@ describe('the answer form', () => {
     expect(walk(confirm).some((e) => e.attrs['data-role'] === 'start-again-yes')).toBe(true);
     // A note can still be sent; it goes with the fresh start.
     expect(walk(node).some((e) => e.tag === 'textarea')).toBe(true);
-    expect(walk(drawCard(doc, card(), initialForm(card()), { send: () => {}, changed: () => {}, reload: () => {}, startAgain: () => {} }, now) as unknown as FakeElement)
+    expect(walk(drawCard(doc, card(), initialForm(card()), { send: () => {}, changed: () => {}, reload: () => {}, startAgain: () => {}, rebase: () => {} }, now) as unknown as FakeElement)
       .some((e) => e.attrs['data-role'] === 'stuck')).toBe(false);
+  });
+
+  it('offers a rebase button when the base branch has moved on since prep, which asks without a confirm step', () => {
+    const now = new Date('2026-11-20T12:00:00.000Z');
+    const c = card({ questions: [], tag: "can't merge: rebase first", tone: 'blocked', noteLabel: 'What needs changing?', rebase: { base: 'develop' } });
+    const pressed: string[] = [];
+    const { doc } = fakeDoc();
+    const node = drawCard(doc, c, initialForm(c), { send: () => {}, changed: () => {}, reload: () => {}, startAgain: () => {}, rebase: (k) => pressed.push(k) }, now) as unknown as FakeElement;
+    const line = walk(node).find((e) => e.attrs['data-role'] === 'rebase-line')!;
+    expect(textOf(line)).toBe('develop has moved on since prep. Rebase on the Mac');
+    walk(line).find((e) => e.attrs['data-role'] === 'rebase')!.dispatch('click');
+    expect(pressed).toEqual(['o/r#5']);
+    // The note box stays as it is.
+    expect(walk(node).some((e) => e.tag === 'textarea')).toBe(true);
+    expect(walk(drawCard(doc, card(), initialForm(card()), { send: () => {}, changed: () => {}, reload: () => {}, startAgain: () => {}, rebase: () => {} }, now) as unknown as FakeElement)
+      .some((e) => e.attrs['data-role'] === 'rebase-line')).toBe(false);
   });
 
   it('asks for a note with "needs changes"', () => {
@@ -250,7 +266,7 @@ describe('the answer form', () => {
     const { doc } = fakeDoc();
     let changed = 0;
     const fresh = initialForm(c);
-    const node = drawCard(doc, c, fresh, { send: () => {}, changed: () => { changed++; }, reload: () => {}, startAgain: () => {} }, new Date('2026-11-20T12:00:00.000Z')) as unknown as FakeElement;
+    const node = drawCard(doc, c, fresh, { send: () => {}, changed: () => { changed++; }, reload: () => {}, startAgain: () => {}, rebase: () => {} }, new Date('2026-11-20T12:00:00.000Z')) as unknown as FakeElement;
     const note = walk(node).find((e) => e.tag === 'textarea')! as unknown as { required: boolean; attrs: Record<string, string> };
     expect(note.required).toBe(false);
     expect(note.attrs.placeholder).toBe('Note');

@@ -17,6 +17,8 @@ export interface Facts {
   isDraft: boolean;
   headSha: string | null;
   headRef: string | null;
+  /** The branch the PR merges into. Facts cached before it was read lack it. */
+  baseRef?: string | null;
   mergeState: string | null;
   reviewDecision: string | null;
   /** The combined state of the checks on the head commit; null when there are none. */

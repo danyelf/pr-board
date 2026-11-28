@@ -14,10 +14,18 @@ export interface CardHandlers {
   reload(key: string): void;
   /** Frees the answers a stuck session claimed, so the Mac service starts a fresh session on them. */
   startAgain(key: string): void;
+  /** Asks for a Mac session to rebase a prepped PR onto its base branch. */
+  rebase(key: string): void;
 }
 
 const START_AGAIN_LABEL = 'Start again on the Mac';
 const CONFIRM_START_AGAIN_LABEL = 'Yes, start again';
+const REBASE_LABEL = 'Rebase on the Mac';
+
+/** The note a rebase request carries, which the card shows as what the owner sent. */
+export function rebaseNote(base: string): string {
+  return `Rebase onto ${base}`;
+}
 
 /** "HH:MM" in the viewer's own time. */
 export function clock(d: Date): string {
@@ -168,6 +176,25 @@ export function showStartingAgain(node: HTMLElement, busy: boolean): void {
   b.textContent = busy ? 'Starting…' : CONFIRM_START_AGAIN_LABEL;
 }
 
+/**
+ * Says the base branch has moved on since prep, with a button that asks a Mac session to rebase the PR. No confirm step:
+ * at prep complete nothing is working on the PR, so a fresh session can't collide with one.
+ */
+function rebaseLine(doc: Document, c: CardView, h: CardHandlers): HTMLElement | null {
+  if (!c.rebase) return null;
+  const button = el(doc, 'button', { type: 'button', class: 'small', 'data-role': 'rebase' }, REBASE_LABEL);
+  button.addEventListener('click', () => h.rebase(c.key));
+  return el(doc, 'p', { class: 'rebase-line', 'data-role': 'rebase-line' }, `${c.rebase.base} has moved on since prep. `, button);
+}
+
+/** Shows that a rebase request is on its way to the board, or that it isn't any more. */
+export function showRebasing(node: HTMLElement, busy: boolean): void {
+  const b = part(node, 'rebase') as HTMLButtonElement | null;
+  if (!b) return;
+  b.disabled = busy;
+  b.textContent = busy ? 'Sending…' : REBASE_LABEL;
+}
+
 function form(doc: Document, c: CardView, s: FormState, h: CardHandlers): HTMLElement {
   const parts: HTMLElement[] = [];
   const offered = offersQuestions(c);
@@ -227,6 +254,7 @@ export function drawCard(doc: Document, c: CardView, s: FormState, h: CardHandle
     offersQuestions(c) && c.answerState !== 'gave-up' ? null : sent(doc, c),
     c.gaveUpHint ? el(doc, 'p', { class: 'gave-up-hint', 'data-role': 'gave-up-hint' }, c.gaveUpHint) : null,
     stuckLine(doc, c, h, now),
+    rebaseLine(doc, c, h),
     el(doc, 'p', { class: 'error', 'data-role': 'error', hidden: '' }),
     canAnswer(c) ? form(doc, c, s, h) : null,
   );

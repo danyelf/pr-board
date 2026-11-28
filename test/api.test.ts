@@ -223,6 +223,21 @@ describe('the API', () => {
     });
   });
 
+  describe('a rebase request through /api/answer', () => {
+    it('is refused before prep, and takes only true or false', async () => {
+      const rec = await seedPaused(h);
+      const ask = (rebase: unknown) => call(h, 'owner', 'POST', '/api/answer', { repo: 'o/r', number: 5, version: rec.version, choices: {}, approval: null, note: 'Rebase onto main', rebase });
+      assert.equal((await ask('yes')).status, 400);
+      const early = await ask(true);
+      assert.equal(early.status, 409);
+      assert.match(((await early.json()) as { error: string }).error, /nothing to rebase/);
+      // A plain note is not a rebase request, so it waits out the grace period.
+      assert.equal((await ask(false)).status, 200);
+      const waiting = await call(h, 'claude', 'POST', '/api/unclaimed', { olderThanMs: 5 * 60 * 1000 });
+      assert.deepEqual(await waiting.json(), []);
+    });
+  });
+
   describe('/api/start-again', () => {
     async function seedClaimed() {
       const rec = await seedPaused(h);

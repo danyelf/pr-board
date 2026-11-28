@@ -290,7 +290,7 @@ class World {
     const id = this.board.nextId++;
     this.board.answers.push({
       id, workId: r.id, version: r.version, at: new Date(this.now - ago * MIN).toISOString(), choices, approval: null, note,
-      claimedAt: null, claimedBy: null, stateBefore: null, gaveUpAt: null, giveUpHint: null, releasedAt: null,
+      claimedAt: null, claimedBy: null, stateBefore: null, gaveUpAt: null, giveUpHint: null, releasedAt: null, rebase: false,
     });
     return id;
   }
@@ -542,6 +542,21 @@ describe('mac-service', () => {
     const prompt = w.started[0]!.args[3]!;
     expect(prompt).toContain('A chat session claimed these answers earlier and then went silent, so Sam asked to start again.');
     expect(prompt).toContain("look in the worktree for that session's unfinished changes");
+  });
+
+  it('gives a session started for a rebase request the steps for a rebase', async () => {
+    const w = new World();
+    w.config();
+    w.item('acme/x#5');
+    w.worktree(`${HOME}/code/x`, 'feature-a', `${HOME}/code/x/.claude/worktrees/feature-a`);
+    const id = w.answer('acme/x#5', 90, {}, 'Rebase onto main');
+    w.board.answer(id).rebase = true;
+    await run(w, ['--once']);
+    const prompt = w.started[0]!.args[3]!;
+    expect(prompt).toContain('Rebase request: rebase the PR onto its base branch');
+    expect(prompt).toContain('Sam pressed "Rebase on the Mac"');
+    expect(prompt).toContain('git push --force-with-lease');
+    expect(prompt).toContain('pr-status set --gate prep --state complete');
   });
 
   it('claims only after the worktree and the prompt are ready', async () => {

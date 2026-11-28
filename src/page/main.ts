@@ -2,7 +2,7 @@
 import type { BoardPage, PickupCard, ProposalCard } from '../shared/backlog-view.ts';
 import type { CardView } from '../shared/view.ts';
 import { drawBacklog, drawPickup, drawProposal, drawSessions, drawWaiting, initialProposalForm, type BacklogHandlers, type ProposalForm } from './backlog.ts';
-import { arrange, clock, drawCard, showChanged, showError, showSending, showStartingAgain, type CardHandlers } from './draw.ts';
+import { arrange, clock, drawCard, rebaseNote, showChanged, showError, showRebasing, showSending, showStartingAgain, type CardHandlers } from './draw.ts';
 import { el } from './el.ts';
 import { afterRefusal, formProblem, initialForm, toAnswer, type FormState } from './form.ts';
 import { plan } from './merge.ts';
@@ -49,6 +49,7 @@ const handlers: CardHandlers = {
     if (c) replaceCard(c);
   },
   startAgain: (key) => void startAgain(key),
+  rebase: (key) => void rebase(key),
 };
 
 /**
@@ -79,26 +80,45 @@ async function postCard(
   return { res, body: (await res.json().catch(() => null)) as { card?: CardView | null; error?: string } | null };
 }
 
-async function startAgain(key: string): Promise<void> {
+/**
+ * Posts a button press on a card that isn't the answer form (start again, rebase), then draws the card the board sends
+ * back. Whatever the owner had typed in the note is kept. `what` finishes "The board refused to …".
+ */
+async function pressButton(
+  key: string,
+  path: string,
+  payload: (c: CardView & { version: number }) => Record<string, unknown>,
+  showBusy: (node: HTMLElement, busy: boolean) => void,
+  what: string,
+): Promise<void> {
   const c = drawn.get(key);
   const node = nodes.get(key);
   if (!c || !node || c.version === null || sending.has(key)) return;
-  const reply = await postCard(key, node, '/api/start-again', { repo: c.repo, number: c.number, version: c.version },
-    showStartingAgain, "Couldn't reach the board; try again.");
+  const reply = await postCard(key, node, path, { repo: c.repo, number: c.number, version: c.version, ...payload({ ...c, version: c.version }) },
+    showBusy, "Couldn't reach the board; try again.");
   if (!reply) return;
   const { res, body } = reply;
   if ((res.status === 200 || res.status === 409) && body?.card) {
     remember(body.card);
-    // Whatever the owner had typed in the note is kept.
     const fresh = replaceCard(body.card, afterRefusal(body.card, forms.get(key)?.note ?? ''));
-    if (res.status === 409) showError(fresh, body.error ?? 'The board refused to start again.');
+    if (res.status === 409) showError(fresh, body.error ?? `The board refused to ${what}.`);
     layout();
     void refresh();
     return;
   }
-  showStartingAgain(node, false);
-  showError(node, `The board didn't start again (${res.status}${body?.error ? `: ${body.error}` : ''}); try again.`);
+  showBusy(node, false);
+  showError(node, `The board didn't ${what} (${res.status}${body?.error ? `: ${body.error}` : ''}); try again.`);
   if (res.status === 200 || res.status === 409) void refresh();
+}
+
+function startAgain(key: string): Promise<void> {
+  return pressButton(key, '/api/start-again', () => ({}), showStartingAgain, 'start again');
+}
+
+/** Sent as an answer, so everything the card shows for an answer applies: sent, working, not picked up, gave up. */
+function rebase(key: string): Promise<void> {
+  return pressButton(key, '/api/answer',
+    (c) => ({ choices: {}, approval: null, note: rebaseNote(c.rebase?.base ?? 'main'), rebase: true }), showRebasing, 'ask for a rebase');
 }
 
 function touched(): Set<string> {
