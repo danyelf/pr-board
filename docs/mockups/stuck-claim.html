@@ -1,0 +1,46 @@
+<!doctype html>
+<meta charset="utf-8">
+<link rel="stylesheet" href="../../src/page/app.css">
+<style>
+  body { width: 720px; padding: 20px; }
+  h3 { margin: 18px 0 4px; font-size: 15px; }
+  .cap { margin: 0 0 10px; font-size: 13px; color: var(--muted); }
+  .stuck-line { margin: 6px 0; font-size: 14px; }
+  .stuck-line button { margin-left: 8px; }
+</style>
+<h3>Today: the card after an hour with nothing from the session</h3>
+<p class="cap">It moves to Waiting on you, but nothing on it lets you do anything about the session.</p>
+<div class="cards">
+  <article class="card">
+    <header class="card-head"><span class="title"><a href="#">#661 Show the parsha on the map</a> <span class="repo">danyelf/torahmap</span></span><span class="age">3 h</span></header>
+    <div class="strip"><div class="box look-now tone-owner"><span class="gate">Build</span><span class="state">picked up, nothing since</span></div><div class="box look-todo"><span class="gate">Prep</span></div></div>
+    <p class="ask">Working on your answers</p>
+    <div class="sent"><div>You answered at 20:15</div><ul><li>needs changes</li><li>Note: the label overlaps the river on phones</li></ul></div>
+    <div class="form"><div class="note-row"><textarea rows="1" placeholder="Note"></textarea><button type="button">Send</button></div></div>
+  </article>
+</div>
+
+<h3>Proposed: the same card, with what happened and a button</h3>
+<p class="cap">"3 h" counts from the last sign of life: the claim, a status, a confirmation, or anything new on the PR on GitHub (a commit, a comment).</p>
+<div class="cards">
+  <article class="card">
+    <header class="card-head"><span class="title"><a href="#">#661 Show the parsha on the map</a> <span class="repo">danyelf/torahmap</span></span><span class="age">3 h</span></header>
+    <div class="strip"><div class="box look-now tone-owner"><span class="gate">Build</span><span class="state">may be stuck</span></div><div class="box look-todo"><span class="gate">Prep</span></div></div>
+    <p class="ask">Working on your answers</p>
+    <div class="sent"><div>You answered at 20:15</div><ul><li>needs changes</li><li>Note: the label overlaps the river on phones</li></ul></div>
+    <p class="stuck-line">A session picked up your answers at 20:18 and nothing has come from it for 3 h. <button type="button" class="small">Start again on the Mac</button></p>
+    <div class="form"><div class="note-row"><textarea rows="1" placeholder="Note"></textarea><button type="button">Send</button></div></div>
+  </article>
+</div>
+
+<h3>Right after pressing it</h3>
+<p class="cap">The answers are free again. The Mac service starts a fresh session on all of them within a minute or so, and the card goes to On Claude.</p>
+<div class="cards">
+  <article class="card">
+    <header class="card-head"><span class="title"><a href="#">#661 Show the parsha on the map</a> <span class="repo">danyelf/torahmap</span></span><span class="age"></span></header>
+    <div class="strip"><div class="box look-now tone-claude"><span class="gate">Build</span><span class="state">sent</span></div><div class="box look-todo"><span class="gate">Prep</span></div></div>
+    <p class="ask">You asked to start again; waiting for a Mac session</p>
+    <div class="sent"><div>You answered at 20:15</div><ul><li>needs changes</li><li>Note: the label overlaps the river on phones</li></ul></div>
+    <div class="form"><div class="note-row"><textarea rows="1" placeholder="Note"></textarea><button type="button">Send</button></div></div>
+  </article>
+</div>

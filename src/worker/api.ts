@@ -10,7 +10,7 @@ import { BadRequest } from './bad-request.ts';
 import { BACKLOG_CLAUDE_GET, BACKLOG_CLAUDE_POST, BACKLOG_OWNER_POST, handleBacklog } from './backlog-api.ts';
 import { endPickup, lastLook, openPickups, pageProposals } from './backlog-store.ts';
 import type { setLabels } from './github.ts';
-import { addAnswer, answersFor, claim, confirm, endWork, findWork, giveUp, importWork, openWork, serviceClaims, setStatus, unclaim, unclaimedAnswers, unclaimedOlderThan, type ItemRef } from './store.ts';
+import { addAnswer, answersFor, claim, confirm, endWork, findWork, giveUp, importWork, openWork, serviceClaims, setStatus, startAgain, unclaim, unclaimedAnswers, unclaimedOlderThan, type ItemRef } from './store.ts';
 
 export type { BoardPage };
 
@@ -249,7 +249,7 @@ export async function handleApi(req: Request, env: Env, who: Caller, deps: ApiDe
   const post = req.method === 'POST';
 
   const OWNER_GET = ['/api/board'];
-  const OWNER_POST = ['/api/answer', ...BACKLOG_OWNER_POST];
+  const OWNER_POST = ['/api/answer', '/api/start-again', ...BACKLOG_OWNER_POST];
   const CLAUDE_GET = ['/api/work', '/api/service-claims', ...BACKLOG_CLAUDE_GET];
   const CLAUDE_POST = ['/api/status', '/api/ok', '/api/unclaimed', '/api/claim', '/api/unclaim', '/api/gave-up', '/api/import', ...BACKLOG_CLAUDE_POST];
   const BACKLOG = [...BACKLOG_OWNER_POST, ...BACKLOG_CLAUDE_GET, ...BACKLOG_CLAUDE_POST];
@@ -288,6 +288,16 @@ export async function handleApi(req: Request, env: Env, who: Caller, deps: ApiDe
         const ref = refOf(b);
         try {
           await addAnswer(env.DB, ref, answerInput(b), now);
+        } catch (e) {
+          if (!(e instanceof Refused)) throw e;
+          return json({ error: e.message, card: await cardFor(env, deps, ref) }, 409);
+        }
+        return json({ card: await cardFor(env, deps, ref) });
+      }
+      case '/api/start-again': {
+        const ref = refOf(b);
+        try {
+          await startAgain(env.DB, ref, int(b, 'version'), now);
         } catch (e) {
           if (!(e instanceof Refused)) throw e;
           return json({ error: e.message, card: await cardFor(env, deps, ref) }, 409);

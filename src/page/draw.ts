@@ -12,7 +12,12 @@ export interface CardHandlers {
   send(key: string): void;
   /** Throws away what the owner had started and draws the card's latest state. */
   reload(key: string): void;
+  /** Frees the answers a stuck session claimed, so the Mac service starts a fresh session on them. */
+  startAgain(key: string): void;
 }
+
+const START_AGAIN_LABEL = 'Start again on the Mac';
+const CONFIRM_START_AGAIN_LABEL = 'Yes, start again';
 
 /** "HH:MM" in the viewer's own time. */
 export function clock(d: Date): string {
@@ -129,6 +134,40 @@ export function radioGroup(
   );
 }
 
+/**
+ * What happened to a session that may be stuck, and a button to start again. The button asks first, since a fresh
+ * session in the same worktree would collide with the old one if that is in fact still alive.
+ */
+function stuckLine(doc: Document, c: CardView, h: CardHandlers, now: Date): HTMLElement | null {
+  if (!c.stuck) return null;
+  const start = el(doc, 'button', { type: 'button', class: 'small', 'data-role': 'start-again' }, START_AGAIN_LABEL);
+  const yes = el(doc, 'button', { type: 'button', class: 'small', 'data-role': 'start-again-yes' }, CONFIRM_START_AGAIN_LABEL);
+  const no = el(doc, 'button', { type: 'button', class: 'linkish' }, 'Cancel');
+  const confirm = el(doc, 'span', { class: 'confirm', 'data-role': 'start-again-confirm', hidden: '' },
+    'If that session is still running, the two will work in the same worktree at once. ', yes, ' ', no);
+  start.addEventListener('click', () => {
+    start.hidden = true;
+    confirm.hidden = false;
+  });
+  no.addEventListener('click', () => {
+    confirm.hidden = true;
+    start.hidden = false;
+  });
+  yes.addEventListener('click', () => h.startAgain(c.key));
+  return el(doc, 'p', { class: 'stuck-line', 'data-role': 'stuck' },
+    `A session picked up your answers at ${clock(new Date(c.stuck.claimedAt))} and nothing has come from it for ${age(c.stuck.quietSince, now)}. `,
+    start, confirm,
+  );
+}
+
+/** Shows that a start-again is on its way to the board, or that it isn't any more. */
+export function showStartingAgain(node: HTMLElement, busy: boolean): void {
+  const b = part(node, 'start-again-yes') as HTMLButtonElement | null;
+  if (!b) return;
+  b.disabled = busy;
+  b.textContent = busy ? 'Starting…' : CONFIRM_START_AGAIN_LABEL;
+}
+
 function form(doc: Document, c: CardView, s: FormState, h: CardHandlers): HTMLElement {
   const parts: HTMLElement[] = [];
   const offered = offersQuestions(c);
@@ -187,6 +226,7 @@ export function drawCard(doc: Document, c: CardView, s: FormState, h: CardHandle
     screenshots(doc, c),
     offersQuestions(c) && c.answerState !== 'gave-up' ? null : sent(doc, c),
     c.gaveUpHint ? el(doc, 'p', { class: 'gave-up-hint', 'data-role': 'gave-up-hint' }, c.gaveUpHint) : null,
+    stuckLine(doc, c, h, now),
     el(doc, 'p', { class: 'error', 'data-role': 'error', hidden: '' }),
     canAnswer(c) ? form(doc, c, s, h) : null,
   );

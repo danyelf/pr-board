@@ -290,7 +290,7 @@ class World {
     const id = this.board.nextId++;
     this.board.answers.push({
       id, workId: r.id, version: r.version, at: new Date(this.now - ago * MIN).toISOString(), choices, approval: null, note,
-      claimedAt: null, claimedBy: null, stateBefore: null, gaveUpAt: null, giveUpHint: null,
+      claimedAt: null, claimedBy: null, stateBefore: null, gaveUpAt: null, giveUpHint: null, releasedAt: null,
     });
     return id;
   }
@@ -523,11 +523,25 @@ describe('mac-service', () => {
     expect(prompt).toContain('Follow the pr-status skill under "Answers from the board"');
     expect(prompt).toContain('--state paused, complete or parked, never working');
     expect(prompt).not.toContain('👀');
+    expect(prompt).not.toContain('went silent');
     expect(r.out).toContain('acme/x#5: started a session (process 4001)');
     // GitHub is only read: the branch, never a reaction or a status.
     expect(w.ghCalls.some((c) => c.line.includes(' -X '))).toBe(false);
     expect(w.ghCalls.every((c) => c.token === 'tok-123')).toBe(true);
     expect(w.dirs.has(`${HOME}/.pr-board/logs`)).toBe(true);
+  });
+
+  it('tells the session to look for unfinished changes when the owner freed the answers from a silent chat session', async () => {
+    const w = new World();
+    w.config();
+    w.item('acme/x#5');
+    w.worktree(`${HOME}/code/x`, 'feature-a', `${HOME}/code/x/.claude/worktrees/feature-a`);
+    const id = w.answer('acme/x#5', 90);
+    w.board.answer(id).releasedAt = new Date(Date.parse(w.board.answer(id).at) + 80 * MIN).toISOString();
+    await run(w, ['--once']);
+    const prompt = w.started[0]!.args[3]!;
+    expect(prompt).toContain('A chat session claimed these answers earlier and then went silent, so Sam asked to start again.');
+    expect(prompt).toContain("look in the worktree for that session's unfinished changes");
   });
 
   it('claims only after the worktree and the prompt are ready', async () => {

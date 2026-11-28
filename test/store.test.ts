@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { GAVE_UP_ASK, SERVICE_WORKING_ASK, WORKING_ASK } from '../src/shared/names.ts';
+import { GAVE_UP_ASK, SERVICE_WORKING_ASK, START_AGAIN_ASK, WORKING_ASK } from '../src/shared/names.ts';
 import { Refused, type AnswerInput, type AnswerRow, type SetInput } from '../src/shared/work.ts';
 import {
-  addAnswer, claim, confirm, endWork, findWork, giveUp, importWork, openWork, serviceClaims, setStatus, unclaim,
+  addAnswer, claim, confirm, endWork, findWork, giveUp, importWork, openWork, serviceClaims, setStatus, startAgain, unclaim,
   unclaimedAnswers, unclaimedOlderThan, type Db,
 } from '../src/worker/store.ts';
 import { sqliteDb } from './sqlite-d1.ts';
@@ -434,6 +434,70 @@ describe('claim, unclaim and giveUp', () => {
     const got = await claim(db, PR, 'service', T2);
     await giveUp(db, got.answers.map((a) => a.id), 'hint', T3);
     expect((await claim(db, PR, 'session', T3)).answers).toEqual([]);
+  });
+});
+
+describe('startAgain', () => {
+  const T4 = '2026-11-20T14:00:00.000Z';
+
+  async function claimedBySession(): Promise<number> {
+    const { record } = await setStatus(db, PR, input(), T0);
+    await addAnswer(db, PR, answer(), T1);
+    await claim(db, PR, 'session', T2);
+    return record.id;
+  }
+
+  it('frees the session\'s answers, hands the record back as before the claim, and lets the service pick them up', async () => {
+    const id = await claimedBySession();
+    await startAgain(db, PR, 1, T3);
+    expect(await findWork(db, PR)).toMatchObject({ state: 'paused', ask: START_AGAIN_ASK, turnSince: T3, version: 1 });
+    const { answers } = await openWork(db);
+    expect(answers).toHaveLength(1);
+    expect(answers[0]).toMatchObject({ claimedAt: null, claimedBy: null, stateBefore: null, releasedAt: T3, gaveUpAt: null });
+    // The answer's own time is old, so the service's next look finds it straight away.
+    expect((await unclaimedOlderThan(db, T3))[0]?.answers.map((a) => a.id)).toEqual([answers[0]!.id]);
+    const got = await claim(db, PR, 'service', T4);
+    expect(got.answers[0]).toMatchObject({ claimedBy: 'service', stateBefore: 'paused', releasedAt: T3 });
+    expect(got.record).toMatchObject({ state: 'working', ask: SERVICE_WORKING_ASK });
+    expect((await logs(db, id)).map((l) => l.actor)).toContain('start-again');
+  });
+
+  it('frees a note sent while the session was stuck along with the claimed answers', async () => {
+    await claimedBySession();
+    await addAnswer(db, PR, answer({ choices: {}, note: 'still there?' }), T3);
+    await startAgain(db, PR, 1, T4);
+    const { answers } = await openWork(db);
+    expect(answers.map((a) => a.claimedAt)).toEqual([null, null]);
+    expect((await unclaimedOlderThan(db, T4))[0]?.answers).toHaveLength(2);
+  });
+
+  it('hands back as complete when the claim was made on a complete gate', async () => {
+    await setStatus(db, PR, input({ state: 'complete', questions: [] }), T0);
+    await addAnswer(db, PR, answer({ choices: {}, approval: 'approve, build it' }), T1);
+    await claim(db, PR, 'session', T2);
+    await startAgain(db, PR, 1, T3);
+    expect((await findWork(db, PR))?.state).toBe('complete');
+  });
+
+  it('refuses once the session has written a new status, and leaves it alone', async () => {
+    await claimedBySession();
+    await setStatus(db, PR, input({ state: 'working', questions: [], ask: 'On it' }), T3);
+    await expect(startAgain(db, PR, 1, T4)).rejects.toThrow('This changed since you opened it');
+    await expect(startAgain(db, PR, 2, T4)).rejects.toThrow('This changed since you opened it');
+    expect(await findWork(db, PR)).toMatchObject({ state: 'working', ask: 'On it' });
+  });
+
+  it('refuses when the answers were claimed by the service rather than a session', async () => {
+    await setStatus(db, PR, input(), T0);
+    await addAnswer(db, PR, answer(), T1);
+    await claim(db, PR, 'service', T2);
+    await expect(startAgain(db, PR, 1, T3)).rejects.toThrow(Refused);
+    expect((await findWork(db, PR))?.ask).toBe(SERVICE_WORKING_ASK);
+  });
+
+  it('refuses when nothing is claimed', async () => {
+    await setStatus(db, PR, input(), T0);
+    await expect(startAgain(db, PR, 1, T1)).rejects.toThrow(Refused);
   });
 });
 
