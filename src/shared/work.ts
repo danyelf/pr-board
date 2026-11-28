@@ -1,6 +1,6 @@
 // The workflow model: a piece of work moves through three gates, in one of four states, and the board
 // holds the record. These are the rules for what a new status may do to a record, and for what an answer may say.
-import { NONE_OF_THESE, NOTE_MAX } from './names.ts';
+import { OTHER_SEE_NOTE, NOTE_MAX } from './names.ts';
 
 export const GATES = ['design', 'implementation', 'prep'] as const;
 export type Gate = (typeof GATES)[number];
@@ -94,15 +94,20 @@ export class Refused extends Error {}
 /** The choice that sends a gate back to Claude; it must come with a note saying what to change. */
 export const NEEDS_CHANGES = 'needs changes';
 
-/** What the board says when "needs changes" comes without a note. */
-export const NEEDS_A_NOTE = 'Say what needs changing';
+/** Why an answer needs a note: it asks for changes, or it answers a question with the note instead of a choice. */
+export type NoteNeed = 'changes' | 'other';
 
-/** What the board says when a question is answered "other: see note" and there is no note. */
-export const NEEDS_A_NOTE_FOR_OTHER = `You picked "${NONE_OF_THESE}"; say in the note what to do instead`;
+/** What the board says when an answer that needs a note comes without one. */
+export const NEEDS_A_NOTE: Record<NoteNeed, string> = {
+  changes: 'Say what needs changing',
+  other: `You picked "${OTHER_SEE_NOTE}"; say in the note what to do instead`,
+};
 
-/** Whether any question was answered "other: see note", which needs a note to say what to do. */
-export function answersByNote(choices: Record<string, string>): boolean {
-  return Object.values(choices).includes(NONE_OF_THESE);
+/** Whether the answer needs a note, and why; null when it doesn't. */
+export function noteNeed(approval: string | null, choices: Record<string, string>): NoteNeed | null {
+  if (approval === NEEDS_CHANGES) return 'changes';
+  if (Object.values(choices).includes(OTHER_SEE_NOTE)) return 'other';
+  return null;
 }
 
 export const APPROVAL_CHOICES: Record<'design' | 'implementation', readonly [string, string]> = {
@@ -141,12 +146,12 @@ export function parseQuestion(text: string, n: number): Question {
   if (!match) throw new Refused(`Question ${n} has no choices. Write it as: Question? (**default** | other)`);
   const parts = (match[2] ?? '').split('|').map((p) => p.trim());
   if (parts.some((p) => p === '')) throw new Refused(`Question ${n} has an empty choice`);
-  if (parts.some((p) => p.replace(/^\*\*|\*\*$/g, '').trim().toLowerCase() === NONE_OF_THESE)) {
-    throw new Refused(`Question ${n} offers "${NONE_OF_THESE}"; the board adds that choice itself, so leave it out`);
-  }
   const bold = parts.filter((p) => /^\*\*.+\*\*$/.test(p));
   if (bold.length !== 1) throw new Refused(`Question ${n} needs exactly one choice in bold to be the default, and has ${bold.length}`);
   const choices = parts.map((p) => (/^\*\*.+\*\*$/.test(p) ? p.slice(2, -2).trim() : p));
+  if (choices.some((c) => c.toLowerCase() === OTHER_SEE_NOTE)) {
+    throw new Refused(`Question ${n} offers "${OTHER_SEE_NOTE}"; the board adds that choice itself, so leave it out`);
+  }
   const defaultChoice = bold[0]!.slice(2, -2).trim();
   return { n, text: (match[1] ?? '').trim(), choices, defaultChoice };
 }
@@ -230,14 +235,14 @@ export function checkAnswer(r: WorkRecord, a: AnswerInput): string | null {
   for (const [key, choice] of Object.entries(a.choices)) {
     const q = r.questions.find((x) => String(x.n) === key);
     if (!q) return `There is no question ${key}`;
-    if (choice !== NONE_OF_THESE && !q.choices.includes(choice)) return `"${choice}" isn't one of the choices for question ${key}`;
+    if (choice !== OTHER_SEE_NOTE && !q.choices.includes(choice)) return `"${choice}" isn't one of the choices for question ${key}`;
   }
-  if (answersByNote(a.choices) && a.note.trim() === '') return NEEDS_A_NOTE_FOR_OTHER;
   if (a.note.length > NOTE_MAX) return `The note is longer than ${NOTE_MAX} characters`;
   if (a.approval !== null) {
     if (r.state !== 'complete' || r.gate === 'prep') return 'There is nothing to approve here';
     if (!APPROVAL_CHOICES[r.gate].includes(a.approval)) return `"${a.approval}" isn't one of the choices for ${GATE_NAMES[r.gate]}`;
-    if (a.approval === NEEDS_CHANGES && a.note.trim() === '') return NEEDS_A_NOTE;
   }
+  const need = noteNeed(a.approval, a.choices);
+  if (need !== null && a.note.trim() === '') return NEEDS_A_NOTE[need];
   return null;
 }

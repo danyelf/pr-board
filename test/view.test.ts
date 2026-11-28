@@ -75,7 +75,6 @@ describe('the cards sketched in the design', () => {
     expect(c.questions.map((q) => q.choices)).toEqual([['red', 'green', 'other: see note'], ['top', 'bottom', 'other: see note']]);
     expect(c.questions.map((q) => q.defaultChoice)).toEqual(['red', 'bottom']);
     expect(c.approval!.choices).not.toContain('other: see note');
-    expect(c.questions.flatMap((q) => q.choices)).not.toContain('file an issue');
   });
 
   it('#564 is reopened, with Implementation on hold', () => {

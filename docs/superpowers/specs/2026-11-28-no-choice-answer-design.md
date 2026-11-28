@@ -36,7 +36,7 @@ For "file an issue": one card-level "move this to an issue" action was considere
 
 ## Details
 
-- The value lives once in `src/shared/names.ts`, where `FILE_AN_ISSUE` is now, and the view adds it to every question the way it adds "file an issue" today.
+- The value lives once in `src/shared/names.ts` as `OTHER_SEE_NOTE`, in place of `FILE_AN_ISSUE`, and the view adds it to every question.
 - A "other: see note" answer can come with an approval. For example, "approve, build it" with question 2 left to the note is allowed.
 - Answers sent before this change may still say "file an issue". They are still displayed as they were sent. New answers can't send that value.
-- Left to the builder: refuse a `--question` whose choices include the text "other: see note", so a session's own choice can't be confused with it.
+- `pr-status set` refuses a `--question` whose choices include "other: see note", so a session's own choice can't be confused with it.

@@ -2,7 +2,7 @@
 // from GitHub or from Claude is always shown as text.
 import { NOTE_MAX } from '../shared/names.ts';
 import { NEEDS_CHANGES_PLACEHOLDER, OTHER_PLACEHOLDER, type CardView } from '../shared/view.ts';
-import { answersByNote, GATE_SHORT_NAMES, NEEDS_CHANGES } from '../shared/work.ts';
+import { GATE_SHORT_NAMES, noteNeed } from '../shared/work.ts';
 import { el } from './el.ts';
 import { canAnswer, offersQuestions, type FormState } from './form.ts';
 
@@ -135,10 +135,9 @@ function form(doc: Document, c: CardView, s: FormState, h: CardHandlers): HTMLEl
   const note = el(doc, 'textarea', { rows: '1', maxlength: String(NOTE_MAX), 'aria-label': 'Note', 'data-role': 'note' }) as HTMLTextAreaElement;
   note.value = s.note;
   const showRequired = () => {
-    const changes = offered && c.approval !== null && s.approval === NEEDS_CHANGES;
-    const other = offered && answersByNote(s.choices);
-    note.required = changes || other;
-    note.setAttribute('placeholder', changes ? NEEDS_CHANGES_PLACEHOLDER : other ? OTHER_PLACEHOLDER : c.noteLabel);
+    const need = offered ? noteNeed(s.approval, s.choices) : null;
+    note.required = need !== null;
+    note.setAttribute('placeholder', need === null ? c.noteLabel : { changes: NEEDS_CHANGES_PLACEHOLDER, other: OTHER_PLACEHOLDER }[need]);
   };
   if (offered) {
     for (const q of c.questions) {

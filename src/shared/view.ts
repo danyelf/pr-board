@@ -2,7 +2,7 @@
 // Nothing here writes anything: the label changes it lists are for the Worker to make.
 import type { Facts } from './facts.ts';
 import { newest } from './helpers.ts';
-import { NONE_OF_THESE, PICKUP_GRACE_MS, WORKING_GOES_SILENT_MS, WORKING_STALLS_MS } from './names.ts';
+import { OTHER_SEE_NOTE, PICKUP_GRACE_MS, WORKING_GOES_SILENT_MS, WORKING_STALLS_MS } from './names.ts';
 import { APPROVAL_CHOICES, GATES, gatesOf, itemKey, recordNumber, turnOf, type AnswerRow, type Gate, type WorkRecord } from './work.ts';
 import { labelChanges, wantedLabels } from './labels.ts';
 
@@ -256,7 +256,7 @@ function recordCard(r: WorkRecord, answers: AnswerRow[], factsOf: (n: number | n
     backReason: GATES.indexOf(r.gate) < GATES.indexOf(r.reached) ? r.backReason : null,
     // Every one of Claude's questions also offers "other: see note", last; an approval never does.
     questions: r.state === 'paused' || r.state === 'complete'
-      ? r.questions.map((q) => ({ ...q, choices: [...q.choices.filter((c) => c !== NONE_OF_THESE), NONE_OF_THESE] }))
+      ? r.questions.map((q) => ({ ...q, choices: [...q.choices.filter((c) => c !== OTHER_SEE_NOTE), OTHER_SEE_NOTE] }))
       : [],
     approval: approvalGate !== null ? { choices: [...APPROVAL_CHOICES[approvalGate]], defaultChoice: APPROVAL_CHOICES[approvalGate][0] } : null,
     noteLabel: prepDone ? NEEDS_CHANGES_PLACEHOLDER : NOTE_PLACEHOLDER,
