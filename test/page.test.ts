@@ -204,6 +204,13 @@ describe('the answer form', () => {
     expect(node.attrs.class).toBe('card');
   });
 
+  it('shows the session\'s summary of its own testing under "Testing:"', () => {
+    const c = card({ toTest: '6 steps checked, all as expected (PR description, Tested)' });
+    const { doc } = fakeDoc();
+    const node = drawCard(doc, c, initialForm(c), { send: () => {}, changed: () => {}, reload: () => {}, startAgain: () => {} }, new Date('2026-11-20T12:00:00.000Z')) as unknown as FakeElement;
+    expect(walk(node).filter((e) => e.attrs.class === 'to-test').map(textOf)).toEqual(['Testing: 6 steps checked, all as expected (PR description, Tested)']);
+  });
+
   it('offers no note box when the session seems to be gone, since a note would wait for nobody', () => {
     const c = card({ questions: [], sessionGone: true, tag: 'working, nothing since' });
     const { doc } = fakeDoc();

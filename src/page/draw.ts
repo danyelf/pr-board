@@ -244,7 +244,7 @@ export function drawCard(doc: Document, c: CardView, s: FormState, h: CardHandle
     c.boxes.length > 0 ? strip(doc, c) : null,
     c.ask !== '' || linkLine ? el(doc, 'p', { class: 'ask' }, c.ask, linkLine) : null,
     c.backReason ? el(doc, 'p', { class: 'reopened' }, el(doc, 'strong', {}, 'Reopened: '), c.backReason) : null,
-    c.toTest ? el(doc, 'p', { class: 'to-test' }, el(doc, 'strong', {}, 'To test: '), c.toTest) : null,
+    c.toTest ? el(doc, 'p', { class: 'to-test' }, el(doc, 'strong', {}, 'Testing: '), c.toTest) : null,
     screenshots(doc, c),
     offersQuestions(c) && c.answerState !== 'gave-up' ? null : sent(doc, c),
     c.gaveUpHint ? el(doc, 'p', { class: 'gave-up-hint', 'data-role': 'gave-up-hint' }, c.gaveUpHint) : null,
