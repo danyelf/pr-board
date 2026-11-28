@@ -53,7 +53,7 @@ The rules the command enforces:
 - `--gate` and `--state` are always required.
 - **Forward needs the earlier gate approved.** You can't move to implementation while design is unapproved, or to prep while implementation is unapproved. Nothing starts at prep, and prep needs a PR, not an issue.
 - **Back needs `--reason`.** Going back clears the approvals of that gate and every later one. The card shows the reason.
-- Every `--question` has choices with exactly one in bold as the default, like `(**leave** | change)`. Questions are replaced each time: repeat `--question` for every question still open. The board adds a "file an issue" choice to each of your questions itself; don't write it in.
+- Every `--question` has choices with exactly one in bold as the default, like `(**leave** | change)`. Questions are replaced each time: repeat `--question` for every question still open. The board adds an "other: see note" choice to each of your questions itself; don't write it in (the command refuses it).
 - `--to-test` is required at implementation complete. Put the steps there: what to open, what to try, what should happen.
 - Each of `--ask`, `--to-test`, `--question` and `--reason` is one line. Write several steps as `1) … 2) … 3) …` on one line.
 - When a PR's status hands it to Danyel (paused or complete), the command also asks him to review it on GitHub, so GitHub notifies him.
@@ -114,7 +114,9 @@ Act on each answer:
 | **needs changes** | Read the note. Stay in the gate and make the changes, or go back a gate with `--reason` when the note shows an earlier gate was wrong. |
 | an approval with a note | The gate is approved. Do what the note asks as part of the next gate's work. |
 | a choice on one of your questions | Do that. |
-| **file an issue** on a question | Take the default, then file a new issue holding the question, its choices, any screenshots and a link back to the PR. Say in the next status that the default was taken and the question moved to the new issue. Don't start work on the new issue. |
+| **other: see note** on a question | He picked none of your choices. Don't take the default; do what the note says about that question. |
+| a note asking to move a question to an issue | File a new issue holding the question, its choices, any screenshots and a link back to the PR. Say in the next status that the question moved to the new issue. Don't start work on the new issue. |
+| **file an issue** on a question (answers sent before "other: see note" existed) | Take the default, then file the question as a new issue, as in the row above. |
 | a note with no choices | Read it and act on it. It doesn't change the gate or the state by itself. |
 
 Read the note whatever the choices say; it can change what they mean.

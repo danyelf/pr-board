@@ -9,8 +9,8 @@ export const LABEL_GATE_IMPLEMENTATION = 'gate: implementation';
 export const LABEL_GATE_PREP = 'gate: prep';
 export const LABEL_READY_TO_MERGE = 'ready to merge';
 
-/** Means: go with the default, and file the question as a new issue to decide later. */
-export const FILE_AN_ISSUE = 'file an issue';
+/** The last choice on every question. Means: none of these; the note says what to do. */
+export const NONE_OF_THESE = 'other: see note';
 
 // The asks written by code rather than by a session, so the board and the service can tell them apart.
 /** Written as an answer is claimed by a session, before it is woken. */

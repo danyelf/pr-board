@@ -1,6 +1,6 @@
 // The workflow model: a piece of work moves through three gates, in one of four states, and the board
 // holds the record. These are the rules for what a new status may do to a record, and for what an answer may say.
-import { FILE_AN_ISSUE, NOTE_MAX } from './names.ts';
+import { NONE_OF_THESE, NOTE_MAX } from './names.ts';
 
 export const GATES = ['design', 'implementation', 'prep'] as const;
 export type Gate = (typeof GATES)[number];
@@ -97,6 +97,14 @@ export const NEEDS_CHANGES = 'needs changes';
 /** What the board says when "needs changes" comes without a note. */
 export const NEEDS_A_NOTE = 'Say what needs changing';
 
+/** What the board says when a question is answered "other: see note" and there is no note. */
+export const NEEDS_A_NOTE_FOR_OTHER = `You picked "${NONE_OF_THESE}"; say in the note what to do instead`;
+
+/** Whether any question was answered "other: see note", which needs a note to say what to do. */
+export function answersByNote(choices: Record<string, string>): boolean {
+  return Object.values(choices).includes(NONE_OF_THESE);
+}
+
 export const APPROVAL_CHOICES: Record<'design' | 'implementation', readonly [string, string]> = {
   design: ['approve, build it', NEEDS_CHANGES],
   implementation: ['looks good, prep for merge', NEEDS_CHANGES],
@@ -133,6 +141,9 @@ export function parseQuestion(text: string, n: number): Question {
   if (!match) throw new Refused(`Question ${n} has no choices. Write it as: Question? (**default** | other)`);
   const parts = (match[2] ?? '').split('|').map((p) => p.trim());
   if (parts.some((p) => p === '')) throw new Refused(`Question ${n} has an empty choice`);
+  if (parts.some((p) => p.replace(/^\*\*|\*\*$/g, '').trim().toLowerCase() === NONE_OF_THESE)) {
+    throw new Refused(`Question ${n} offers "${NONE_OF_THESE}"; the board adds that choice itself, so leave it out`);
+  }
   const bold = parts.filter((p) => /^\*\*.+\*\*$/.test(p));
   if (bold.length !== 1) throw new Refused(`Question ${n} needs exactly one choice in bold to be the default, and has ${bold.length}`);
   const choices = parts.map((p) => (/^\*\*.+\*\*$/.test(p) ? p.slice(2, -2).trim() : p));
@@ -219,8 +230,9 @@ export function checkAnswer(r: WorkRecord, a: AnswerInput): string | null {
   for (const [key, choice] of Object.entries(a.choices)) {
     const q = r.questions.find((x) => String(x.n) === key);
     if (!q) return `There is no question ${key}`;
-    if (choice !== FILE_AN_ISSUE && !q.choices.includes(choice)) return `"${choice}" isn't one of the choices for question ${key}`;
+    if (choice !== NONE_OF_THESE && !q.choices.includes(choice)) return `"${choice}" isn't one of the choices for question ${key}`;
   }
+  if (answersByNote(a.choices) && a.note.trim() === '') return NEEDS_A_NOTE_FOR_OTHER;
   if (a.note.length > NOTE_MAX) return `The note is longer than ${NOTE_MAX} characters`;
   if (a.approval !== null) {
     if (r.state !== 'complete' || r.gate === 'prep') return 'There is nothing to approve here';
