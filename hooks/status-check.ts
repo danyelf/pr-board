@@ -16,6 +16,7 @@ interface Touched extends Ref { kind: 'pr' | 'issue' | 'unknown' }
 
 interface Entry {
   type?: string;
+  subtype?: string;
   timestamp?: string;
   cwd?: string;
   isMeta?: boolean;
@@ -237,6 +238,47 @@ async function standing(item: Touched, turnStart: number, deps: HookDeps): Promi
   }
 }
 
+/** Whether a branch name says it is for this issue, like `issue-25` or `danyel/issue-25-fix`. */
+function branchIsFor(branch: string, n: number): boolean {
+  return new RegExp(`(?:^|[^a-z0-9])issue-${n}(?![0-9])`, 'i').test(branch);
+}
+
+/** Whether a PR description links this issue, like `Closes #25` or `Refs: #25`. */
+function bodyLinks(body: string, n: number): boolean {
+  return new RegExp(`\\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|refs?):?\\s+#${n}(?![0-9])`, 'i').test(body);
+}
+
+/**
+ * Whether an item that would block is worth asking about: not when closed or merged, and for an open issue with no
+ * record only when an open PR or a branch names it. On GitHub only branches starting `issue-<n>` are looked for.
+ * When GitHub can't be asked, the item is kept, so nothing slips through silently.
+ */
+async function stillOpen(item: Touched, hasRecord: boolean, dirs: string[], deps: HookDeps): Promise<boolean> {
+  const repoPath = `repos/${item.owner}/${item.repo}`;
+  let isPr: boolean;
+  try {
+    const issue = JSON.parse(await deps.gh(['api', `${repoPath}/issues/${item.n}`])) as { state?: string; pull_request?: unknown };
+    if (issue.state !== 'open') return false;
+    isPr = issue.pull_request !== undefined && issue.pull_request !== null;
+  } catch {
+    return true;
+  }
+  if (hasRecord || isPr) return true;
+  try {
+    const prs = JSON.parse(await deps.gh(['pr', 'list', '-R', `${item.owner}/${item.repo}`, '--state', 'open', '--json', 'body,headRefName', '--limit', '100'])) as
+      { body?: string; headRefName?: string }[];
+    if (prs.some((pr) => bodyLinks(pr.body ?? '', item.n) || branchIsFor(pr.headRefName ?? '', item.n))) return true;
+    for (const dir of dirs) {
+      const local = await deps.git(['-C', dir, 'branch', '-a', '--format=%(refname:short)']);
+      if (local.split('\n').some((b) => branchIsFor(b.trim(), item.n))) return true;
+    }
+    const remote = JSON.parse(await deps.gh(['api', `${repoPath}/git/matching-refs/heads/issue-${item.n}`])) as { ref?: string }[];
+    return remote.some((r) => branchIsFor((r.ref ?? '').replace(/^refs\/heads\//, ''), item.n));
+  } catch {
+    return true;
+  }
+}
+
 export async function main(deps: HookDeps): Promise<number> {
   const out = deps.out ?? ((l) => console.log(l));
   const err = deps.err ?? ((l) => console.error(l));
@@ -263,17 +305,22 @@ export async function main(deps: HookDeps): Promise<number> {
         }
       });
 
+    // Commands already checked at an earlier stop (before a background notice woke the session) are not read again.
     let turnStart: number | null = null;
+    let lastStop = 0;
     for (const e of entries) {
-      if (e.timestamp && isOwnerTyping(e)) turnStart = Date.parse(e.timestamp);
+      if (!e.timestamp) continue;
+      if (isOwnerTyping(e)) turnStart = Date.parse(e.timestamp);
+      else if (e.type === 'system' && e.subtype === 'stop_hook_summary') lastStop = Date.parse(e.timestamp);
     }
     if (turnStart === null) return 0;
+    const since = Math.max(turnStart, lastStop);
 
     const uses: ToolUse[] = [];
     for (const e of entries) {
       if (e.type !== 'assistant' || !e.timestamp) continue;
       const at = Date.parse(e.timestamp);
-      if (at < turnStart) continue;
+      if (at < since) continue;
       for (const p of contentParts(e)) {
         const command = (p.input as { command?: unknown } | undefined)?.command;
         if (p.type === 'tool_use' && p.name === 'Bash' && typeof command === 'string') {
@@ -292,13 +339,18 @@ export async function main(deps: HookDeps): Promise<number> {
       }
     }
     if (touched.size === 0) return 0;
+    // The session's own directory is one more place to look for local branches; if its repo can't be told, it is left out.
+    if (input.cwd) await repoOf(deps, input.cwd, cache).catch(() => undefined);
 
     const stale: string[] = [];
     const noRecord: string[] = [];
     for (const [ref, item] of touched) {
       const s = await standing(item, turnStart, deps);
+      if (s === 'ok') continue;
+      const dirs = [...cache].filter(([, r]) => r.owner === item.owner && r.repo === item.repo).map(([dir]) => dir);
+      if (!(await stillOpen(item, s === 'stale', dirs, deps))) continue;
       if (s === 'stale') stale.push(ref);
-      else if (s === 'no-record') noRecord.push(ref);
+      else noRecord.push(ref);
     }
 
     const command = `node ${PR_STATUS_SCRIPT} set <ref> --gate … --state …`;

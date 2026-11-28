@@ -1,0 +1,4 @@
+{"type":"user","timestamp":"2026-11-05T10:00:00Z","cwd":"/Users/danyel/code/MISC/torahmap","message":{"role":"user","content":"comment on both"}}
+{"type":"assistant","timestamp":"2026-11-05T10:01:00Z","cwd":"/Users/danyel/code/MISC/torahmap","message":{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"gh pr comment 500 --body hi"}}]}}
+{"type":"system","subtype":"stop_hook_summary","timestamp":"2026-11-05T10:02:00Z","cwd":"/Users/danyel/code/MISC/torahmap","hookCount":1}
+{"type":"assistant","timestamp":"2026-11-05T10:03:00Z","cwd":"/Users/danyel/code/MISC/torahmap","message":{"role":"assistant","content":[{"type":"tool_use","id":"t2","name":"Bash","input":{"command":"gh pr comment 574 --body hi"}}]}}
