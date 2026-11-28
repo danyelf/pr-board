@@ -430,7 +430,7 @@ describe('loadConfig', () => {
     expect(c).toEqual({
       repos: [{ owner: 'acme', repo: 'x', clone: `${HOME}/code/x` }],
       graceMs: 5 * MIN, maxSessions: 4, sessionMs: 60 * MIN, pollMs: POLL,
-      logDir: `${HOME}/.pr-board/logs`, tokenFile: TOKEN_PATH, claudeTokenFile: null, claude: CLAUDE, claudeArgs: [],
+      logDir: `${HOME}/.pr-board/logs`, tokenFile: TOKEN_PATH, claudeTokenFile: null, claude: CLAUDE, claudeArgs: [], backlogModel: 'sonnet',
     });
   });
 
@@ -445,9 +445,9 @@ describe('loadConfig', () => {
   it('takes every setting from the file', () => {
     const c = loadConfig(JSON.stringify({
       repos: [{ repo: 'acme/x', clone: '/src/x' }], graceMinutes: 3, maxSessions: 1, sessionMinutes: 20, pollSeconds: 30,
-      logDir: '/var/log/b', tokenFile: '/etc/t', claudeTokenFile: '~/c', claude: '/opt/claude', claudeArgs: ['--permission-mode', 'acceptEdits'],
+      logDir: '/var/log/b', tokenFile: '/etc/t', claudeTokenFile: '~/c', claude: '/opt/claude', claudeArgs: ['--permission-mode', 'acceptEdits'], backlogModel: 'haiku',
     }), HOME, CONFIG_PATH);
-    expect(c).toMatchObject({ graceMs: 3 * MIN, maxSessions: 1, sessionMs: 20 * MIN, pollMs: 30_000, logDir: '/var/log/b', tokenFile: '/etc/t', claudeTokenFile: `${HOME}/c`, claude: '/opt/claude', claudeArgs: ['--permission-mode', 'acceptEdits'] });
+    expect(c).toMatchObject({ graceMs: 3 * MIN, maxSessions: 1, sessionMs: 20 * MIN, pollMs: 30_000, logDir: '/var/log/b', tokenFile: '/etc/t', claudeTokenFile: `${HOME}/c`, claude: '/opt/claude', claudeArgs: ['--permission-mode', 'acceptEdits'], backlogModel: 'haiku' });
   });
 
   it.each([
@@ -462,6 +462,8 @@ describe('loadConfig', () => {
     ['{"repos": [{"repo": "a/x", "clone": "/a"}], "maxSessions": 0}', '"maxSessions" must be a whole number'],
     ['{"repos": [{"repo": "a/x", "clone": "/a"}], "sessionMinutes": 0}', '"sessionMinutes" must be a number'],
     ['{"repos": [{"repo": "a/x", "clone": "/a"}], "claudeArgs": "--x"}', '"claudeArgs" must be a list of strings'],
+    ['{"repos": [{"repo": "a/x", "clone": "/a"}], "backlogModel": ""}', '"backlogModel" must be a model name'],
+    ['{"repos": [{"repo": "a/x", "clone": "/a"}], "backlogModel": 3}', '"backlogModel" must be a model name'],
     ['{"repos": [{"repo": "a/x", "clone": "/a"}], "stateDir": "/s"}', 'unknown setting "stateDir"'],
   ])('refuses %s, saying why', (text, why) => {
     expect(() => loadConfig(text, HOME, CONFIG_PATH)).toThrow(why);
@@ -508,6 +510,7 @@ describe('mac-service', () => {
     const s = w.started[0]!;
     expect(s.cmd).toBe(CLAUDE);
     expect(s.args.slice(0, 3)).toEqual(['--name', 'acme/x#5 answers', '-p']);
+    // An answers session runs on the default model: only the backlog sessions get --model.
     expect(s.args.slice(4)).toEqual(['--permission-mode', 'acceptEdits']);
     expect(s.opts.cwd).toBe(`${HOME}/code/x/.claude/worktrees/feature-a`);
     expect(s.opts.env.GH_TOKEN).toBe('tok-123');
@@ -1210,6 +1213,7 @@ describe('mac-service and the backlog', () => {
     expect(w.board.proposals[0]!.startedAt).not.toBeNull();
     const s = w.started[0]!;
     expect(s.args.slice(0, 3)).toEqual(['--name', 'acme/x backlog', '-p']);
+    expect(s.args.slice(4)).toEqual(['--model', 'sonnet']);
     expect(s.opts.cwd).toBe(BACKLOG_DIR);
     const prompt = s.args[3]!;
     expect(prompt).toContain('Sam pressed "Find some more" for acme/x');
@@ -1232,6 +1236,7 @@ describe('mac-service and the backlog', () => {
     // The picked-up issue gets its own session straight away, as one is free, on design.
     expect(w.board.pickups).toMatchObject([{ repo: 'acme/x', issue: 25, proposalId: 1 }]);
     const s = w.started.find((x) => x.args[1] === 'acme/x#25 pick-up')!;
+    expect(s.args).not.toContain('--model');
     expect(s.opts.cwd).toBe(`${HOME}/code/x/.claude/worktrees/issue-25`);
     expect(s.args[3]).toContain('Sam picked up acme/x#25 from the backlog on PR Board, from a proposal that said: small');
     expect(s.args[3]).toContain('--gate design --state working');
@@ -1250,11 +1255,12 @@ describe('mac-service and the backlog', () => {
 
   it('with a note, carries out the choices and then starts a session for the note', async () => {
     const w = new World();
-    w.config();
+    w.config({ claudeArgs: ['--permission-mode', 'auto'], backlogModel: 'haiku' });
     w.board.proposals.push(written({ note: 'also #19, and not #24 yet' }));
     await run(w, ['--once']);
     expect(w.board.proposals[0]).toMatchObject({ doneAt: null, noteStartedAt: expect.any(String) });
     const s = w.started.find((x) => x.args[1] === 'acme/x backlog')!;
+    expect(s.args.slice(4)).toEqual(['--permission-mode', 'auto', '--model', 'haiku']);
     expect(s.opts.cwd).toBe(BACKLOG_DIR);
     expect(s.args[3]).toContain('The note: also #19, and not #24 yet');
     expect(s.args[3]).toContain('#25 Stop hook → pick up');
