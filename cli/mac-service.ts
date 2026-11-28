@@ -47,6 +47,8 @@ export interface Config {
   claude: string;
   /** Flags added after the name and the prompt, such as --permission-mode. */
   claudeArgs: string[];
+  /** The model for the two backlog sessions. */
+  backlogModel: string;
 }
 
 export interface SpawnOptions { cwd: string; env: NodeJS.ProcessEnv; logPath: string }
@@ -91,7 +93,7 @@ export interface ServiceDeps {
   err?: (line: string) => void;
 }
 
-const SETTINGS = ['repos', 'graceMinutes', 'maxSessions', 'sessionMinutes', 'pollSeconds', 'logDir', 'tokenFile', 'claudeTokenFile', 'claude', 'claudeArgs'];
+const SETTINGS = ['repos', 'graceMinutes', 'maxSessions', 'sessionMinutes', 'pollSeconds', 'logDir', 'tokenFile', 'claudeTokenFile', 'claude', 'claudeArgs', 'backlogModel'];
 
 /** Reads the service's config file, filling in the defaults. Throws, naming the file, on anything it can't use. */
 export function loadConfig(text: string, home: string, path: string): Config {
@@ -130,6 +132,8 @@ export function loadConfig(text: string, home: string, path: string): Config {
   };
   const claudeArgs = d.claudeArgs ?? [];
   if (!Array.isArray(claudeArgs) || !claudeArgs.every((a) => typeof a === 'string')) return fail('"claudeArgs" must be a list of strings');
+  const backlogModel = d.backlogModel ?? 'sonnet';
+  if (typeof backlogModel !== 'string' || backlogModel.trim() === '') return fail('"backlogModel" must be a model name, such as "sonnet" or "haiku"');
   return {
     repos,
     graceMs: num('graceMinutes', SERVICE_GRACE_MS / MIN, (n) => n >= 0, 'a number of minutes, 0 or more') * MIN,
@@ -141,6 +145,7 @@ export function loadConfig(text: string, home: string, path: string): Config {
     claudeTokenFile: d.claudeTokenFile == null ? null : absolute(d.claudeTokenFile, 'claudeTokenFile'),
     claude: d.claude === undefined ? join(home, '.local', 'bin', 'claude') : absolute(d.claude, 'claude'),
     claudeArgs: claudeArgs as string[],
+    backlogModel,
   };
 }
 
@@ -569,15 +574,17 @@ export async function main(argv: string[], deps: ServiceDeps): Promise<number> {
     return path;
   }
 
+  const backlogArgs = ['--model', config.backlogModel];
+
   /**
    * Starts a session that has been claimed on the board. If it can't start, `giveBack` returns the claim, so the
-   * next look tries again. Returns whether it started.
+   * next look tries again. `moreArgs` go last, so they win over the same flag in claudeArgs. Returns whether it started.
    */
-  async function launch(name: string, sessionLabel: string, prompt: string, cwd: string, env: NodeJS.ProcessEnv, logPath: string, giveBack: () => Promise<unknown>): Promise<boolean> {
+  async function launch(name: string, sessionLabel: string, prompt: string, cwd: string, env: NodeJS.ProcessEnv, logPath: string, giveBack: () => Promise<unknown>, moreArgs: string[] = []): Promise<boolean> {
     let session: Session;
     try {
       // The name comes first, so the process list shows it before the long prompt.
-      session = deps.spawn(config.claude, ['--name', sessionLabel, '-p', prompt, ...config.claudeArgs], { cwd, env, logPath });
+      session = deps.spawn(config.claude, ['--name', sessionLabel, '-p', prompt, ...config.claudeArgs, ...moreArgs], { cwd, env, logPath });
       await session.spawned;
     } catch (e) {
       const why = `Couldn't start a session (${message(e)}).`;
@@ -677,13 +684,13 @@ export async function main(argv: string[], deps: ServiceDeps): Promise<number> {
     const logPath = logPathFor(`${p.repo.replace('/', '-')}-backlog`);
     if (dryRun) {
       planned++;
-      say(p.repo, `would start a session for the note to the proposal, in ${cwd}, output to ${logPath}; prompt:\n${indent(notePrompt(p, cwd))}`);
+      say(p.repo, `would start a session for the note to the proposal on ${config.backlogModel}, in ${cwd}, output to ${logPath}; prompt:\n${indent(notePrompt(p, cwd))}`);
       return;
     }
     deps.files.mkdir(config.logDir);
     await refuseOwner(gh, ownerAdvice);
     const { proposal } = await boardCall<{ proposal: Proposal }>(deps.board, 'POST', '/api/proposal-note-started', { id: p.id });
-    await launch(p.repo, backlogKey(p.repo), notePrompt(proposal, cwd), cwd, env, logPath, () => boardCall(deps.board, 'POST', '/api/proposal-note-unstarted', { id: p.id }));
+    await launch(p.repo, backlogKey(p.repo), notePrompt(proposal, cwd), cwd, env, logPath, () => boardCall(deps.board, 'POST', '/api/proposal-note-unstarted', { id: p.id }), backlogArgs);
   }
 
   async function startProposalSession(repo: RepoConfig, p: Proposal): Promise<void> {
@@ -693,13 +700,13 @@ export async function main(argv: string[], deps: ServiceDeps): Promise<number> {
     const logPath = logPathFor(`${p.repo.replace('/', '-')}-backlog`);
     if (dryRun) {
       planned++;
-      say(p.repo, `would claim the proposal and start a session to read the backlog, in ${cwd}, output to ${logPath}.`);
+      say(p.repo, `would claim the proposal and start a session to read the backlog on ${config.backlogModel}, in ${cwd}, output to ${logPath}.`);
       return;
     }
     deps.files.mkdir(config.logDir);
     await refuseOwner(gh, ownerAdvice);
     const { skip } = await boardCall<{ proposal: Proposal; skip: Skip[] }>(deps.board, 'POST', '/api/proposal-claim', { id: p.id });
-    await launch(p.repo, backlogKey(p.repo), proposalPrompt(p.repo, cwd, skip), cwd, env, logPath, () => boardCall(deps.board, 'POST', '/api/proposal-unclaim', { id: p.id }));
+    await launch(p.repo, backlogKey(p.repo), proposalPrompt(p.repo, cwd, skip), cwd, env, logPath, () => boardCall(deps.board, 'POST', '/api/proposal-unclaim', { id: p.id }), backlogArgs);
   }
 
   async function startPickupSession(repo: RepoConfig, u: Pickup, reason: string | null): Promise<void> {
