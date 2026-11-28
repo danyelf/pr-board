@@ -217,6 +217,11 @@ describe('status-check hook', () => {
     expect(r.block?.reason).toContain('danyelf/torahmap#12 has no status on the board');
   });
 
+  it('asks about an open issue with no record when an open PR links it with a colon', async () => {
+    const r = await run('issue-comment.jsonl', { record: null, issues: [12], openPrs: [{ body: 'Fixes: #12', headRefName: 'feature' }] });
+    expect(r.block?.reason).toContain('danyelf/torahmap#12');
+  });
+
   it("asks about an open issue with no record when an open PR's branch is named for it", async () => {
     const r = await run('issue-comment.jsonl', { record: null, issues: [12], openPrs: [{ body: '', headRefName: 'issue-12' }] });
     expect(r.block?.reason).toContain('danyelf/torahmap#12');

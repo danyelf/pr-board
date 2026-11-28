@@ -243,15 +243,15 @@ function branchIsFor(branch: string, n: number): boolean {
   return new RegExp(`(?:^|[^a-z0-9])issue-${n}(?![0-9])`, 'i').test(branch);
 }
 
-/** Whether a PR description links this issue with `Closes`, `Fixes` or `Refs #n` (or their other forms). */
+/** Whether a PR description links this issue, like `Closes #25` or `Refs: #25`. */
 function bodyLinks(body: string, n: number): boolean {
-  return new RegExp(`\\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|refs?)\\s+#${n}(?![0-9])`, 'i').test(body);
+  return new RegExp(`\\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|refs?):?\\s+#${n}(?![0-9])`, 'i').test(body);
 }
 
 /**
- * Whether an item that would block is still worth asking about. A closed or merged item is not. An open issue with no
- * record is only when work on it looks started: an open PR names it, or a branch named for it exists. When GitHub
- * can't be asked, the item is kept, so the hook blocks rather than letting something through silently.
+ * Whether an item that would block is worth asking about: not when closed or merged, and for an open issue with no
+ * record only when an open PR or a branch names it. On GitHub only branches starting `issue-<n>` are looked for.
+ * When GitHub can't be asked, the item is kept, so nothing slips through silently.
  */
 async function stillOpen(item: Touched, hasRecord: boolean, dirs: string[], deps: HookDeps): Promise<boolean> {
   const repoPath = `repos/${item.owner}/${item.repo}`;
@@ -305,18 +305,16 @@ export async function main(deps: HookDeps): Promise<number> {
         }
       });
 
+    // Commands already checked at an earlier stop (before a background notice woke the session) are not read again.
     let turnStart: number | null = null;
+    let lastStop = 0;
     for (const e of entries) {
-      if (e.timestamp && isOwnerTyping(e)) turnStart = Date.parse(e.timestamp);
+      if (!e.timestamp) continue;
+      if (isOwnerTyping(e)) turnStart = Date.parse(e.timestamp);
+      else if (e.type === 'system' && e.subtype === 'stop_hook_summary') lastStop = Date.parse(e.timestamp);
     }
     if (turnStart === null) return 0;
-
-    // A background notice can wake the session after the turn's last stop. Commands checked at that stop are not
-    // checked again, so only those since the later of the owner's message and the last Stop-hook run are read.
-    let since = turnStart;
-    for (const e of entries) {
-      if (e.type === 'system' && e.subtype === 'stop_hook_summary' && e.timestamp) since = Math.max(since, Date.parse(e.timestamp));
-    }
+    const since = Math.max(turnStart, lastStop);
 
     const uses: ToolUse[] = [];
     for (const e of entries) {
@@ -341,19 +339,14 @@ export async function main(deps: HookDeps): Promise<number> {
       }
     }
     if (touched.size === 0) return 0;
+    // The session's own directory is one more place to look for local branches; if its repo can't be told, it is left out.
+    if (input.cwd) await repoOf(deps, input.cwd, cache).catch(() => undefined);
 
     const stale: string[] = [];
     const noRecord: string[] = [];
     for (const [ref, item] of touched) {
       const s = await standing(item, turnStart, deps);
       if (s === 'ok') continue;
-      if (input.cwd) {
-        try {
-          await repoOf(deps, input.cwd, cache);
-        } catch {
-          // Only used to look for local branches; without it the PRs and the GitHub branches are still looked at.
-        }
-      }
       const dirs = [...cache].filter(([, r]) => r.owner === item.owner && r.repo === item.repo).map(([dir]) => dir);
       if (!(await stillOpen(item, s === 'stale', dirs, deps))) continue;
       if (s === 'stale') stale.push(ref);
