@@ -147,28 +147,29 @@ interface FoundState {
   answer: AnswerRow;
   /** For the states back with the owner, when it came back; for a stalled claim, the last sign of life. */
   since: string | null;
-  /** For a stalled claim, when the session picked the answers up. */
-  claimedAt: string | null;
+  stuck: CardView['stuck'];
 }
 
 /**
- * The answer state and the answer it is about. A session's claim is stalled once nothing has come from it for a while:
- * the stretch counts from the newest of the claim, a confirmation of the record, and the item's last activity on GitHub.
- * A stalled claim comes before a later note waiting unclaimed, since the stalled claim is why that note waits.
+ * The answer state and the answer it is about. A session's claim is stalled once nothing has come from it, or from
+ * the record's last activity, for a while. A stalled claim comes before a later note waiting unclaimed, since the
+ * stalled claim is why that note waits. While the Mac service holds a claim too, its own session's end settles it.
  */
-function answerStateOf(r: WorkRecord, answers: AnswerRow[], lastActivityAt: string | undefined, now: Date): FoundState | null {
+function answerStateOf(r: WorkRecord, answers: AnswerRow[], activity: string, now: Date): FoundState | null {
   const current = answers.filter((a) => a.version === r.version);
   const live = current.filter((a) => a.gaveUpAt === null);
   if (live.length === 0) {
     const gaveUp = current.filter((a) => a.gaveUpAt !== null).at(-1);
-    return gaveUp ? { state: 'gave-up', answer: gaveUp, since: gaveUp.claimedAt ?? gaveUp.gaveUpAt, claimedAt: null } : null;
+    return gaveUp ? { state: 'gave-up', answer: gaveUp, since: gaveUp.claimedAt ?? gaveUp.gaveUpAt, stuck: null } : null;
   }
   const last = live.at(-1)!;
   const sessionClaims = live.filter((a) => a.claimedBy === 'session' && a.claimedAt !== null).map((a) => a.claimedAt!);
-  if (sessionClaims.length > 0 && r.state === 'working') {
+  if (sessionClaims.length > 0 && r.state === 'working' && !live.some((a) => a.claimedBy === 'service')) {
     const claimedAt = newest(sessionClaims);
-    const lifeSign = newest([claimedAt, r.confirmedAt, lastActivityAt].filter((t): t is string => t != null));
-    if (now.getTime() - time(lifeSign) >= WORKING_STALLS_MS) return { state: 'stalled', answer: last, since: lifeSign, claimedAt };
+    const quietSince = newest([claimedAt, activity]);
+    if (now.getTime() - time(quietSince) >= WORKING_STALLS_MS) {
+      return { state: 'stalled', answer: last, since: quietSince, stuck: { claimedAt, quietSince } };
+    }
   }
   const unclaimed = live.filter((a) => a.claimedAt === null);
   if (unclaimed.length > 0) {
@@ -176,11 +177,11 @@ function answerStateOf(r: WorkRecord, answers: AnswerRow[], lastActivityAt: stri
     // An answer freed from a stalled claim gets a fresh grace period from when it was freed.
     const waitingFrom = first.releasedAt !== null && time(first.releasedAt) > time(first.at) ? first.releasedAt : first.at;
     return now.getTime() - time(waitingFrom) >= PICKUP_GRACE_MS
-      ? { state: 'not-picked-up', answer: last, since: waitingFrom, claimedAt: null }
-      : { state: 'awaiting-pickup', answer: last, since: null, claimedAt: null };
+      ? { state: 'not-picked-up', answer: last, since: waitingFrom, stuck: null }
+      : { state: 'awaiting-pickup', answer: last, since: null, stuck: null };
   }
-  if (live.every((a) => a.claimedBy === 'service')) return { state: 'service-working', answer: last, since: null, claimedAt: null };
-  return { state: 'picked-up', answer: last, since: null, claimedAt: null };
+  if (live.every((a) => a.claimedBy === 'service')) return { state: 'service-working', answer: last, since: null, stuck: null };
+  return { state: 'picked-up', answer: last, since: null, stuck: null };
 }
 
 function boxesOf(r: WorkRecord, answerState: AnswerState | null): GateBox[] {
@@ -242,10 +243,10 @@ function recordCard(r: WorkRecord, answers: AnswerRow[], factsOf: (n: number | n
 
   const prepDone = r.gate === 'prep' && r.state === 'complete';
   const ready = prepDone ? readyToMerge(r, pr) : null;
-  const found = answerStateOf(r, answers, main?.lastActivityAt, now);
+  const activity = newest([main?.lastActivityAt, r.writtenAt, r.confirmedAt].filter((t): t is string => t != null));
+  const found = answerStateOf(r, answers, activity, now);
   const answerState = found?.state ?? null;
   const turn = turnOf(r.state);
-  const activity = newest([main?.lastActivityAt, r.writtenAt, r.confirmedAt].filter((t): t is string => t != null));
   // Work marked as working with nothing written, confirmed or pushed for a while: the session seems to be gone.
   const silent = answerState === null && r.state === 'working' && now.getTime() - time(activity) >= WORKING_GOES_SILENT_MS;
   // Once answered, the card is with Claude until the answer comes back to the owner, whatever the record's state says.
@@ -282,7 +283,7 @@ function recordCard(r: WorkRecord, answers: AnswerRow[], factsOf: (n: number | n
     answerState,
     lastAnswer: found ? { at: found.answer.at, note: found.answer.note, choices: found.answer.choices, approval: found.answer.approval } : null,
     gaveUpHint: found?.state === 'gave-up' ? found.answer.giveUpHint : null,
-    stuck: found?.state === 'stalled' && found.claimedAt !== null && found.since !== null ? { claimedAt: found.claimedAt, quietSince: found.since } : null,
+    stuck: found?.stuck ?? null,
     links: {
       pr: r.pr !== null ? (pr?.url ?? url) : null,
       issue: issueNumber !== null ? (issue?.url ?? issueUrl(r.repo, issueNumber)) : null,

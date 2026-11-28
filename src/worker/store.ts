@@ -393,6 +393,14 @@ function putRecordBack(db: Db, first: AnswerDbRow, answerIds: number[], state: S
     .bind(state, ask, turnSince, first.work_id, claimedVersion, first.work_id, claimedVersion, ...answerIds);
 }
 
+/** The columns an answer's claim set, cleared so the answer waits again. */
+const CLEAR_CLAIM = 'claimed_at = NULL, claimed_by = NULL, claimed_at_version = NULL, state_before = NULL, ask_before = NULL, turn_since_before = NULL';
+
+/** Handing answers back to the owner never writes "working" next to an ask that says the session is gone. */
+function handBackState(first: AnswerDbRow): State {
+  return first.state_before === 'paused' || first.state_before === 'complete' ? first.state_before : 'paused';
+}
+
 /** The session failed to start: the answers go back to waiting, and the record to what it was before the claim. */
 export async function unclaim(db: Db, answerIds: number[]): Promise<void> {
   const first = await claimedFrom(db, answerIds);
@@ -401,7 +409,7 @@ export async function unclaim(db: Db, answerIds: number[]): Promise<void> {
     putRecordBack(db, first, answerIds, first.state_before, first.ask_before, first.turn_since_before),
     db
       .prepare(
-        `UPDATE answer SET claimed_at = NULL, claimed_by = NULL, claimed_at_version = NULL, state_before = NULL, ask_before = NULL, turn_since_before = NULL
+        `UPDATE answer SET ${CLEAR_CLAIM}
          WHERE id IN (${placeholders(answerIds.length)}) AND claimed_at IS NOT NULL AND gave_up_at IS NULL`,
       )
       .bind(...answerIds),
@@ -420,8 +428,7 @@ export async function giveUp(db: Db, answerIds: number[], hint: string, now: str
   const first = await claimedFrom(db, answerIds);
   if (!first || first.state_before === null) return;
   const gaveUp = 'EXISTS (SELECT 1 FROM answer WHERE id = ? AND gave_up_at = ?)';
-  // Giving up hands the item back to the owner, so it never writes "working" next to the gave-up ask.
-  const handBackTo = first.state_before === 'paused' || first.state_before === 'complete' ? first.state_before : 'paused';
+  const handBackTo = handBackState(first);
   await db.batch([
     putRecordBack(db, first, answerIds, handBackTo, GAVE_UP_ASK, now),
     db
@@ -432,10 +439,8 @@ export async function giveUp(db: Db, answerIds: number[], hint: string, now: str
 }
 
 /**
- * The owner asks to start again on answers a session claimed and then went silent on. The claims are cleared and
- * the answers stamped with the time they were freed, so the Mac service picks them up as it does any unclaimed answer;
- * the record is handed back the way a give-up hands it back, with an ask saying a fresh session is coming. It refuses
- * when the version the owner saw is gone, or when no session claim is live any more.
+ * The owner frees the answers a silent session claimed, so the Mac service picks them up like any unclaimed answer.
+ * The record is handed back as a give-up hands it back. It refuses once the version the owner saw is gone.
  */
 export async function startAgain(db: Db, ref: ItemRef, version: number, now: string): Promise<void> {
   const changed = 'This changed since you opened it. Reload the card.';
@@ -450,7 +455,7 @@ export async function startAgain(db: Db, ref: ItemRef, version: number, now: str
   const answerIds = results.map((a) => a.id);
   const first = await claimedFrom(db, answerIds);
   if (!first || first.state_before === null) throw new Refused(changed);
-  const handBackTo = first.state_before === 'paused' || first.state_before === 'complete' ? first.state_before : 'paused';
+  const handBackTo = handBackState(first);
   // The answers are freed only if the record was handed back just now, so a status written meanwhile leaves them claimed.
   const handedBack = 'EXISTS (SELECT 1 FROM work WHERE id = ? AND version = ? AND state = ? AND ask = ? AND turn_since = ?)';
   const handedBackParams = [r.id, r.version, handBackTo, START_AGAIN_ASK, now];
@@ -458,8 +463,7 @@ export async function startAgain(db: Db, ref: ItemRef, version: number, now: str
     putRecordBack(db, first, answerIds, handBackTo, START_AGAIN_ASK, now),
     db
       .prepare(
-        `UPDATE answer SET claimed_at = NULL, claimed_by = NULL, claimed_at_version = NULL, state_before = NULL, ask_before = NULL, turn_since_before = NULL,
-           released_at = ?
+        `UPDATE answer SET ${CLEAR_CLAIM}, released_at = ?
          WHERE id IN (${placeholders(answerIds.length)}) AND claimed_at IS NOT NULL AND gave_up_at IS NULL AND ${handedBack} RETURNING id`,
       )
       .bind(now, ...answerIds, ...handedBackParams),

@@ -16,7 +16,8 @@ export interface CardHandlers {
   startAgain(key: string): void;
 }
 
-export const START_AGAIN_LABEL = 'Start again on the Mac';
+const START_AGAIN_LABEL = 'Start again on the Mac';
+const CONFIRM_START_AGAIN_LABEL = 'Yes, start again';
 
 /** "HH:MM" in the viewer's own time. */
 export function clock(d: Date): string {
@@ -140,7 +141,7 @@ export function radioGroup(
 function stuckLine(doc: Document, c: CardView, h: CardHandlers, now: Date): HTMLElement | null {
   if (!c.stuck) return null;
   const start = el(doc, 'button', { type: 'button', class: 'small', 'data-role': 'start-again' }, START_AGAIN_LABEL);
-  const yes = el(doc, 'button', { type: 'button', class: 'small', 'data-role': 'start-again-yes' }, 'Yes, start again');
+  const yes = el(doc, 'button', { type: 'button', class: 'small', 'data-role': 'start-again-yes' }, CONFIRM_START_AGAIN_LABEL);
   const no = el(doc, 'button', { type: 'button', class: 'linkish' }, 'Cancel');
   const confirm = el(doc, 'span', { class: 'confirm', 'data-role': 'start-again-confirm', hidden: '' },
     'If that session is still running, the two will work in the same worktree at once. ', yes, ' ', no);
@@ -164,7 +165,7 @@ export function showStartingAgain(node: HTMLElement, busy: boolean): void {
   const b = part(node, 'start-again-yes') as HTMLButtonElement | null;
   if (!b) return;
   b.disabled = busy;
-  b.textContent = busy ? 'Starting…' : 'Yes, start again';
+  b.textContent = busy ? 'Starting…' : CONFIRM_START_AGAIN_LABEL;
 }
 
 function form(doc: Document, c: CardView, s: FormState, h: CardHandlers): HTMLElement {

@@ -197,10 +197,7 @@ function worktreeOn(porcelain: string, branch: string): string | null {
   return null;
 }
 
-/**
- * What the fresh session is told: the answers, as the watcher prints them, and where to act on them. When the owner
- * freed the answers from a chat session that went silent, it is told to look for that session's unfinished changes.
- */
+/** What the fresh session is told: the answers, as the watcher prints them, and where to act on them. */
 function promptFor(ref: Ref, cwd: string, found: Found): string {
   const freed = found.answers.some((a) => a.releasedAt != null);
   return [

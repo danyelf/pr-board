@@ -51,28 +51,42 @@ const handlers: CardHandlers = {
   startAgain: (key) => void startAgain(key),
 };
 
+/**
+ * Posts something the owner did on a card, with the card shown as busy until the board replies. Returns the reply,
+ * or null when the board couldn't be reached (the error is then already shown).
+ */
+async function postCard(
+  key: string,
+  node: HTMLElement,
+  path: string,
+  payload: unknown,
+  showBusy: (node: HTMLElement, busy: boolean) => void,
+  unreachable: string,
+): Promise<{ res: Response; body: { card?: CardView | null; error?: string } | null } | null> {
+  showError(node, null);
+  sending.add(key);
+  showBusy(node, true);
+  let res: Response;
+  try {
+    res = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+  } catch {
+    sending.delete(key);
+    showBusy(node, false);
+    showError(node, unreachable);
+    return null;
+  }
+  sending.delete(key);
+  return { res, body: (await res.json().catch(() => null)) as { card?: CardView | null; error?: string } | null };
+}
+
 async function startAgain(key: string): Promise<void> {
   const c = drawn.get(key);
   const node = nodes.get(key);
   if (!c || !node || c.version === null || sending.has(key)) return;
-  showError(node, null);
-  sending.add(key);
-  showStartingAgain(node, true);
-  let res: Response;
-  try {
-    res = await fetch('/api/start-again', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ repo: c.repo, number: c.number, version: c.version }),
-    });
-  } catch {
-    sending.delete(key);
-    showStartingAgain(node, false);
-    showError(node, "Couldn't reach the board; try again.");
-    return;
-  }
-  sending.delete(key);
-  const body = (await res.json().catch(() => null)) as { card?: CardView | null; error?: string } | null;
+  const reply = await postCard(key, node, '/api/start-again', { repo: c.repo, number: c.number, version: c.version },
+    showStartingAgain, "Couldn't reach the board; try again.");
+  if (!reply) return;
+  const { res, body } = reply;
   if ((res.status === 200 || res.status === 409) && body?.card) {
     remember(body.card);
     // Whatever the owner had typed in the note is kept.
@@ -121,24 +135,10 @@ async function send(key: string): Promise<void> {
     showError(node, problem);
     return;
   }
-  showError(node, null);
-  sending.add(key);
-  showSending(node, true);
-  let res: Response;
-  try {
-    res = await fetch('/api/answer', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ repo: c.repo, number: c.number, ...toAnswer(c, s) }),
-    });
-  } catch {
-    sending.delete(key);
-    showSending(node, false);
-    showError(node, "Couldn't reach the board. Your answer was not sent; try again.");
-    return;
-  }
-  sending.delete(key);
-  const body = (await res.json().catch(() => null)) as { card?: CardView | null; error?: string } | null;
+  const reply = await postCard(key, node, '/api/answer', { repo: c.repo, number: c.number, ...toAnswer(c, s) },
+    showSending, "Couldn't reach the board. Your answer was not sent; try again.");
+  if (!reply) return;
+  const { res, body } = reply;
   if (res.status === 200 && body?.card) {
     remember(body.card);
     replaceCard(body.card);

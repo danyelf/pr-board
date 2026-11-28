@@ -287,6 +287,13 @@ describe('answer state', () => {
       expect(only([{ ...r, confirmedAt: ago(stallMin - 1) }], [claimed(300)], [quietFacts]).answerState).toBe('picked-up');
     });
 
+    it('is not stuck while the Mac service holds a claim too, since its session ending settles it', () => {
+      const service = answer({ id: 2, at: ago(400), claimedAt: ago(399), claimedBy: 'service' });
+      const c = only([r], [service, claimed(300)], [quietFacts]);
+      expect(c.answerState).not.toBe('stalled');
+      expect(c.stuck).toBeNull();
+    });
+
     it('counts the stuck time from the last sign of life', () => {
       const c = only([r], [claimed(300)], [facts({ lastActivityAt: ago(stallMin + 60) })]);
       expect(c.stuck).toEqual({ claimedAt: ago(300), quietSince: ago(stallMin + 60) });
