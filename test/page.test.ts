@@ -207,7 +207,7 @@ describe('the answer form', () => {
   it('shows the session\'s summary of its own testing under "Testing:"', () => {
     const c = card({ toTest: '6 steps checked, all as expected (PR description, Tested)' });
     const { doc } = fakeDoc();
-    const node = drawCard(doc, c, initialForm(c), { send: () => {}, changed: () => {}, reload: () => {}, startAgain: () => {} }, new Date('2026-11-20T12:00:00.000Z')) as unknown as FakeElement;
+    const node = drawCard(doc, c, initialForm(c), { send: () => {}, changed: () => {}, reload: () => {}, startAgain: () => {}, rebase: () => {} }, new Date('2026-11-20T12:00:00.000Z')) as unknown as FakeElement;
     expect(walk(node).filter((e) => e.attrs.class === 'to-test').map(textOf)).toEqual(['Testing: 6 steps checked, all as expected (PR description, Tested)']);
   });
 
