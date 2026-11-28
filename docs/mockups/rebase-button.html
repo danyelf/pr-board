@@ -1,0 +1,55 @@
+<!doctype html>
+<meta charset="utf-8">
+<link rel="stylesheet" href="../../src/page/app.css">
+<style>
+  body { width: 720px; padding: 20px; }
+  h3 { margin: 18px 0 4px; font-size: 15px; }
+  .cap { margin: 0 0 10px; font-size: 13px; color: var(--muted); }
+  .rebase-line { margin: 6px 0; font-size: 14px; }
+  .rebase-line button { margin-left: 8px; }
+</style>
+<h3>Today: prep is done, but main moved on</h3>
+<p class="cap">The card says why it can't merge, and the only way to fix it is to type a note and wait for a session.</p>
+<div class="cards">
+  <article class="card">
+    <header class="card-head"><span class="title"><a href="#">#36 Show the backlog count on each repo</a> <span class="repo">danyelf/pr-board</span></span><span class="age">2 h</span></header>
+    <div class="strip"><div class="box look-approved"><span class="gate">Design ✓</span></div><div class="box look-approved"><span class="gate">Build ✓</span></div><div class="box look-now tone-blocked"><span class="gate">Prep</span><span class="state">can't merge: rebase first</span></div></div>
+    <p class="ask">Ready to merge <span class="links"><a href="#">Issue</a></span></p>
+    <div class="form"><div class="note-row"><textarea rows="1" placeholder="What needs changing?"></textarea><button type="button">Send</button></div></div>
+  </article>
+</div>
+
+<h3>Proposed: one button under the reason</h3>
+<p class="cap">Shown only when prep is complete and the reason is "rebase first" or "conflicts". No confirm step: nothing is running on the PR, so nothing can collide.</p>
+<div class="cards">
+  <article class="card">
+    <header class="card-head"><span class="title"><a href="#">#36 Show the backlog count on each repo</a> <span class="repo">danyelf/pr-board</span></span><span class="age">2 h</span></header>
+    <div class="strip"><div class="box look-approved"><span class="gate">Design ✓</span></div><div class="box look-approved"><span class="gate">Build ✓</span></div><div class="box look-now tone-blocked"><span class="gate">Prep</span><span class="state">can't merge: rebase first</span></div></div>
+    <p class="ask">Ready to merge <span class="links"><a href="#">Issue</a></span></p>
+    <p class="rebase-line">main has moved on since prep. <button type="button" class="small">Rebase on the Mac</button></p>
+    <div class="form"><div class="note-row"><textarea rows="1" placeholder="What needs changing?"></textarea><button type="button">Send</button></div></div>
+  </article>
+</div>
+
+<h3>Right after pressing it</h3>
+<p class="cap">It is sent as an answer, so it shows the way any answer does. The Mac service takes it at its next look (within a minute, with no five-minute wait), and the card moves to On Claude.</p>
+<div class="cards">
+  <article class="card">
+    <header class="card-head"><span class="title"><a href="#">#36 Show the backlog count on each repo</a> <span class="repo">danyelf/pr-board</span></span><span class="age"></span></header>
+    <div class="strip"><div class="box look-approved"><span class="gate">Design ✓</span></div><div class="box look-approved"><span class="gate">Build ✓</span></div><div class="box look-now tone-claude"><span class="gate">Prep</span><span class="state">sent</span></div></div>
+    <p class="ask">Ready to merge <span class="links"><a href="#">Issue</a></span></p>
+    <div class="sent"><div>You answered at 14:02</div><ul><li>Rebase onto main</li></ul></div>
+    <div class="form"><div class="note-row"><textarea rows="1" placeholder="Note"></textarea><button type="button">Send</button></div></div>
+  </article>
+</div>
+
+<h3>When the session is done</h3>
+<p class="cap">It rebased, ran the tests, pushed, and wrote prep complete again with the new head commit, so the board checks the PR afresh.</p>
+<div class="cards">
+  <article class="card">
+    <header class="card-head"><span class="title"><a href="#">#36 Show the backlog count on each repo</a> <span class="repo">danyelf/pr-board</span></span><span class="age">1 min</span></header>
+    <div class="strip"><div class="box look-approved"><span class="gate">Design ✓</span></div><div class="box look-approved"><span class="gate">Build ✓</span></div><div class="box look-now tone-ready"><span class="gate">Prep</span><span class="state">ready to merge</span></div></div>
+    <p class="ask">Rebased onto main, no conflicts; tests pass <span class="links"><a href="#" class="merge">Merge on GitHub</a><a href="#">Issue</a></span></p>
+    <div class="form"><div class="note-row"><textarea rows="1" placeholder="What needs changing?"></textarea><button type="button">Send</button></div></div>
+  </article>
+</div>
