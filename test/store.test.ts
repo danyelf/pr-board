@@ -541,6 +541,13 @@ describe('a rebase request', () => {
     expect(got.map((g) => g.record.pr)).toEqual([5]);
     expect(got[0]?.answers.map((a) => a.rebase)).toEqual([true]);
   });
+
+  it('waits out the grace period like any note once a newer status is written', async () => {
+    const version = await prepped();
+    await addAnswer(db, PR, rebase(version), T2);
+    await setStatus(db, PR, input({ gate: 'prep', state: 'paused' }), T2);
+    expect(await unclaimedOlderThan(db, T1)).toEqual([]);
+  });
 });
 
 describe('listing answers', () => {

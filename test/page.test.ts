@@ -160,14 +160,14 @@ describe('the answer form', () => {
   it('turns the form into the answer the board takes', () => {
     const c = card({ approval: { choices: ['looks good, prep for merge', 'needs changes'], defaultChoice: 'looks good, prep for merge' } });
     const s = { choices: { '1': 'grey', '2': 'other: see note' }, approval: 'needs changes', note: 'fix the check', touched: true };
-    expect(toAnswer(c, s)).toEqual({ version: 3, choices: { '1': 'grey', '2': 'other: see note' }, approval: 'needs changes', note: 'fix the check', rebase: false });
+    expect(toAnswer(c, s)).toEqual({ version: 3, choices: { '1': 'grey', '2': 'other: see note' }, approval: 'needs changes', note: 'fix the check' });
   });
 
   it('sends only the note once the questions have been answered', () => {
     const c = card({ answerState: 'awaiting-pickup', lastAnswer: { at: '2026-11-20T11:59:00.000Z', note: '', choices: { '1': 'gold' }, approval: null } });
     expect(offersQuestions(c)).toBe(false);
     const s = { choices: { '1': 'grey' }, approval: null, note: 'and also this', touched: true };
-    expect(toAnswer(c, s)).toEqual({ version: 3, choices: {}, approval: null, note: 'and also this', rebase: false });
+    expect(toAnswer(c, s)).toEqual({ version: 3, choices: {}, approval: null, note: 'and also this' });
   });
 
   it('offers the whole form again, with defaults, after a session gave up, and shows where its output is', () => {
@@ -179,7 +179,7 @@ describe('the answer form', () => {
     expect(offersQuestions(c)).toBe(true);
     const s = initialForm(c);
     expect(s).toEqual({ choices: { '1': 'gold', '2': 'bottom' }, approval: 'approve, build it', note: '', touched: false });
-    expect(toAnswer(c, s)).toEqual({ version: 3, choices: { '1': 'gold', '2': 'bottom' }, approval: 'approve, build it', note: '', rebase: false });
+    expect(toAnswer(c, s)).toEqual({ version: 3, choices: { '1': 'gold', '2': 'bottom' }, approval: 'approve, build it', note: '' });
 
     const { doc } = fakeDoc();
     const node = drawCard(doc, c, s, { send: () => {}, changed: () => {}, reload: () => {}, startAgain: () => {}, rebase: () => {} }, new Date('2026-11-20T12:00:00.000Z')) as unknown as FakeElement;

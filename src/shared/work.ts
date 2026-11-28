@@ -62,7 +62,7 @@ export interface AnswerInput {
   approval: string | null;
   note: string;
   /** The owner asked for the PR to be rebased onto its base branch; only at prep complete, with no choices or approval. */
-  rebase: boolean;
+  rebase?: boolean;
 }
 
 export interface AnswerRow {

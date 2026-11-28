@@ -53,11 +53,11 @@ export function formProblem(c: CardView, s: FormState): string | null {
 
 export function toAnswer(c: CardView, s: FormState): AnswerInput {
   if (c.version === null) throw new Error(`${c.key} has no status written, so there is nothing to answer`);
-  if (!offersQuestions(c)) return { version: c.version, choices: {}, approval: null, note: s.note, rebase: false };
+  if (!offersQuestions(c)) return { version: c.version, choices: {}, approval: null, note: s.note };
   const choices: Record<string, string> = {};
   for (const q of c.questions) {
     const chosen = s.choices[String(q.n)];
     if (chosen !== undefined) choices[String(q.n)] = chosen;
   }
-  return { version: c.version, choices, approval: c.approval ? s.approval : null, note: s.note, rebase: false };
+  return { version: c.version, choices, approval: c.approval ? s.approval : null, note: s.note };
 }

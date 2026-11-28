@@ -2,7 +2,7 @@
 import type { BoardPage, PickupCard, ProposalCard } from '../shared/backlog-view.ts';
 import type { CardView } from '../shared/view.ts';
 import { drawBacklog, drawPickup, drawProposal, drawSessions, drawWaiting, initialProposalForm, type BacklogHandlers, type ProposalForm } from './backlog.ts';
-import { arrange, clock, drawCard, rebaseNote, showChanged, showError, showRebasing, showSending, showStartingAgain, type CardHandlers } from './draw.ts';
+import { arrange, clock, drawCard, showChanged, showError, showRebasing, showSending, showStartingAgain, type CardHandlers } from './draw.ts';
 import { el } from './el.ts';
 import { afterRefusal, formProblem, initialForm, toAnswer, type FormState } from './form.ts';
 import { plan } from './merge.ts';
@@ -87,14 +87,14 @@ async function postCard(
 async function pressButton(
   key: string,
   path: string,
-  payload: (c: CardView & { version: number }) => Record<string, unknown>,
+  payload: Record<string, unknown>,
   showBusy: (node: HTMLElement, busy: boolean) => void,
   what: string,
 ): Promise<void> {
   const c = drawn.get(key);
   const node = nodes.get(key);
   if (!c || !node || c.version === null || sending.has(key)) return;
-  const reply = await postCard(key, node, path, { repo: c.repo, number: c.number, version: c.version, ...payload({ ...c, version: c.version }) },
+  const reply = await postCard(key, node, path, { repo: c.repo, number: c.number, version: c.version, ...payload },
     showBusy, "Couldn't reach the board; try again.");
   if (!reply) return;
   const { res, body } = reply;
@@ -112,13 +112,14 @@ async function pressButton(
 }
 
 function startAgain(key: string): Promise<void> {
-  return pressButton(key, '/api/start-again', () => ({}), showStartingAgain, 'start again');
+  return pressButton(key, '/api/start-again', {}, showStartingAgain, 'start again');
 }
 
 /** Sent as an answer, so everything the card shows for an answer applies: sent, working, not picked up, gave up. */
-function rebase(key: string): Promise<void> {
-  return pressButton(key, '/api/answer',
-    (c) => ({ choices: {}, approval: null, note: rebaseNote(c.rebase?.base ?? 'main'), rebase: true }), showRebasing, 'ask for a rebase');
+async function rebase(key: string): Promise<void> {
+  const offer = drawn.get(key)?.rebase;
+  if (!offer) return;
+  return pressButton(key, '/api/answer', { choices: {}, approval: null, note: `Rebase onto ${offer.base}`, rebase: true }, showRebasing, 'ask for a rebase');
 }
 
 function touched(): Set<string> {

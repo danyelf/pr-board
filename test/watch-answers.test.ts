@@ -232,4 +232,12 @@ describe('describe', () => {
     const text = describeAnswers(record({ pr: null, issue: 3 }), [answer({ choices: {}, approval: null, note: '' })]);
     expect(text).toBe('acme/x#3');
   });
+
+  it('prints the steps for a rebase request to the current status, and warns off one to an earlier status', () => {
+    const asked = answer({ choices: {}, approval: null, note: 'Rebase onto main', rebase: true });
+    expect(describeAnswers(record(), [asked])).toContain('git push --force-with-lease');
+    const old = describeAnswers(record({ version: 4 }), [asked]);
+    expect(old).toContain('no longer applies');
+    expect(old).not.toContain('git push --force-with-lease');
+  });
 });

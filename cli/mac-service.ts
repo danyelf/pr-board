@@ -197,28 +197,15 @@ function worktreeOn(porcelain: string, branch: string): string | null {
   return null;
 }
 
-/** What a session does for a rebase request. The pr-status skill says the same, for a chat session's watcher. */
-const REBASE_STEPS = [
-  `${OWNER_NAME} pressed "Rebase on the Mac" because the PR has fallen behind its base branch since prep. Prep is complete, so do only this:`,
-  '1) Fetch, then rebase the PR\'s branch onto its base branch (origin/<base>) in this worktree.',
-  '2) If there are conflicts: resolve them only when the resolution is mechanical (both sides kept, nothing to choose between). Otherwise run git rebase --abort and end with pr-status set --gate prep --state paused and a --question naming the conflicting files and the choice to make.',
-  '3) Install dependencies if the worktree needs them, then typecheck and run the tests. If they fail, push nothing and end paused with a question saying what failed.',
-  '4) Push with git push --force-with-lease.',
-  '5) After resolving conflicts, post a short PR comment listing the files whose conflicts you resolved and how. After a clean rebase, no comment and no new review.',
-  '6) End with pr-status set --gate prep --state complete, so the board takes the new head commit and checks the PR again. The --ask says what happened, such as "Rebased onto main, no conflicts; tests pass", or names the files whose conflicts it resolved.',
-];
-
 /** What the fresh session is told: the answers, as the watcher prints them, and where to act on them. */
 function promptFor(ref: Ref, cwd: string, found: Found): string {
   const freed = found.answers.some((a) => a.releasedAt != null);
-  const rebase = found.answers.some((a) => a.rebase);
   return [
     `${OWNER_NAME}'s answers from PR Board to ${refString(ref)}. Nobody picked them up, so the PR Board service on the Mac started this fresh session for them in ${cwd}, after claiming them on the board, which set the ask to "${SERVICE_WORKING_ASK}".`,
     ...(freed ? [`A chat session claimed these answers earlier and then went silent, so ${OWNER_NAME} asked to start again. Before starting, look in the worktree for that session's unfinished changes (git status, git log, git stash list) and build on them or set them aside.`] : []),
     '',
     describe(found.record, found.answers),
     '',
-    ...(rebase ? [...REBASE_STEPS, ''] : []),
     'Follow the pr-status skill under "Answers from the board", which says what a session started this way must do.',
     'End with pr-status set --state paused, complete or parked, never working: once this session ends, nobody is left to carry on.',
   ].join('\n');

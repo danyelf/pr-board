@@ -114,6 +114,9 @@ export const NEEDS_CHANGES_PLACEHOLDER = 'What needs changing?';
 /** The note box's placeholder once a question is answered "other: see note". */
 export const OTHER_PLACEHOLDER = 'What should happen instead?';
 
+const CONFLICTS = 'conflicts';
+const REBASE_FIRST = 'rebase first';
+
 /**
  * Whether the PR can be merged as prep left it; when it can't, the first reason, in a fixed order.
  * `waiting` is true when GitHub hasn't finished checking, so the answer may soon be yes.
@@ -124,8 +127,8 @@ export function readyToMerge(r: WorkRecord, f: Facts | undefined): { ready: true
   if (f.isDraft) return no('draft');
   if (f.stackedOn !== null && f.stackedOnOpen) return no(`after #${f.stackedOn}`);
   if (r.prepSha !== f.headSha) return no('commits since prep');
-  if (f.mergeState === 'DIRTY') return no('conflicts');
-  if (f.mergeState === 'BEHIND' || f.behindBase) return no('rebase first');
+  if (f.mergeState === 'DIRTY') return no(CONFLICTS);
+  if (f.mergeState === 'BEHIND' || f.behindBase) return no(REBASE_FIRST);
   if (f.mergeState === 'UNSTABLE' || f.checks === 'FAILURE' || f.checks === 'ERROR') return no('checks failing');
   if (f.checks === 'PENDING' || f.checks === 'EXPECTED') return no('checks running', true);
   if (f.mergeState === 'UNKNOWN' || f.mergeState === null) return no('GitHub checking', true);
@@ -236,7 +239,7 @@ function issueUrl(repo: string, n: number): string {
 }
 
 /** The reasons a rebase onto the base branch would fix. */
-const REBASE_FIXES: ReadonlySet<string> = new Set(['rebase first', 'conflicts']);
+const REBASE_FIXES: ReadonlySet<string> = new Set([REBASE_FIRST, CONFLICTS]);
 
 /** Whether the card offers the rebase button. Not while an answer is on its way, but again once a session gave up on one. */
 function rebaseOffer(ready: ReturnType<typeof readyToMerge> | null, pr: Facts | undefined, answerState: AnswerState | null): CardView['rebase'] {

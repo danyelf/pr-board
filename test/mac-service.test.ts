@@ -553,7 +553,7 @@ describe('mac-service', () => {
     w.board.answer(id).rebase = true;
     await run(w, ['--once']);
     const prompt = w.started[0]!.args[3]!;
-    expect(prompt).toContain('Rebase request: rebase the PR onto its base branch');
+    expect(prompt).toContain('Rebase request:');
     expect(prompt).toContain('Sam pressed "Rebase on the Mac"');
     expect(prompt).toContain('git push --force-with-lease');
     expect(prompt).toContain('pr-status set --gate prep --state complete');

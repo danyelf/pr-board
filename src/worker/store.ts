@@ -329,13 +329,14 @@ export async function unclaimedAnswers(db: Db, refs: ItemRef[]): Promise<Found[]
 /**
  * For the Mac service. Records in the working state are left out, whether a claim set it or a session wrote it, so the
  * service never starts a second session beside one that is working. A note to such a record waits for that session's watcher.
- * A rebase request doesn't wait out the grace period: it comes at prep complete, where no chat session is watching.
+ * A rebase request to the current status doesn't wait out the grace period: it comes at prep complete, where no chat
+ * session is watching.
  */
 export async function unclaimedOlderThan(db: Db, before: string): Promise<Found[]> {
   const { results } = await db
     .prepare(
       `SELECT a.* FROM answer a JOIN work w ON w.id = a.work_id
-       WHERE w.ended_at IS NULL AND a.claimed_at IS NULL AND (a.at < ? OR a.rebase = 1) AND w.state <> 'working'
+       WHERE w.ended_at IS NULL AND a.claimed_at IS NULL AND (a.at < ? OR (a.rebase = 1 AND a.version = w.version)) AND w.state <> 'working'
        ORDER BY a.id`,
     )
     .bind(before)

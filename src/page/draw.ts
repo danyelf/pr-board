@@ -22,11 +22,6 @@ const START_AGAIN_LABEL = 'Start again on the Mac';
 const CONFIRM_START_AGAIN_LABEL = 'Yes, start again';
 const REBASE_LABEL = 'Rebase on the Mac';
 
-/** The note a rebase request carries, which the card shows as what the owner sent. */
-export function rebaseNote(base: string): string {
-  return `Rebase onto ${base}`;
-}
-
 /** "HH:MM" in the viewer's own time. */
 export function clock(d: Date): string {
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
