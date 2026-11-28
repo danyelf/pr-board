@@ -250,7 +250,7 @@ describe('the answer form', () => {
     const { doc } = fakeDoc();
     let changed = 0;
     const fresh = initialForm(c);
-    const node = drawCard(doc, c, fresh, { send: () => {}, changed: () => { changed++; }, reload: () => {} }, new Date('2026-11-20T12:00:00.000Z')) as unknown as FakeElement;
+    const node = drawCard(doc, c, fresh, { send: () => {}, changed: () => { changed++; }, reload: () => {}, startAgain: () => {} }, new Date('2026-11-20T12:00:00.000Z')) as unknown as FakeElement;
     const note = walk(node).find((e) => e.tag === 'textarea')! as unknown as { required: boolean; attrs: Record<string, string> };
     expect(note.required).toBe(false);
     expect(note.attrs.placeholder).toBe('Note');
