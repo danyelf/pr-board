@@ -21,7 +21,7 @@ function input(over: Partial<SetInput & { issue: number | null; replaces: number
 }
 
 function answer(over: Partial<AnswerInput> = {}): AnswerInput {
-  return { version: 1, choices: { '1': 'red' }, approval: null, note: '', ...over };
+  return { version: 1, choices: { '1': 'red' }, approval: null, note: '', rebase: false, ...over };
 }
 
 async function logs(db: Db, workId: number): Promise<{ actor: string; change: string }[]> {
@@ -498,6 +498,55 @@ describe('startAgain', () => {
   it('refuses when nothing is claimed', async () => {
     await setStatus(db, PR, input(), T0);
     await expect(startAgain(db, PR, 1, T1)).rejects.toThrow(Refused);
+  });
+});
+
+describe('a rebase request', () => {
+  /** A PR with no design step taken to prep complete; returns the record's version. */
+  async function prepped(): Promise<number> {
+    await setStatus(db, PR, input({ noDesign: true, gate: 'implementation', state: 'complete', questions: [], toTest: 'open it' }), T0);
+    await addAnswer(db, PR, answer({ choices: {}, approval: 'looks good, prep for merge' }), T0);
+    await claim(db, PR, 'session', T0);
+    await setStatus(db, PR, input({ gate: 'prep', state: 'working', questions: [] }), T0);
+    const { record } = await setStatus(db, PR, input({ gate: 'prep', state: 'complete', questions: [], headSha: 'abc' }), T0);
+    return record.version;
+  }
+  const rebase = (version: number) => answer({ version, choices: {}, note: 'Rebase onto main', rebase: true });
+
+  it('is stored at prep complete and kept as a rebase request', async () => {
+    const stored = await addAnswer(db, PR, rebase(await prepped()), T1);
+    expect(stored).toMatchObject({ rebase: true, note: 'Rebase onto main', choices: {}, approval: null });
+  });
+
+  it('is refused before prep is complete', async () => {
+    await setStatus(db, PR, input({ noDesign: true, gate: 'implementation', state: 'complete', questions: [], toTest: 'open it' }), T0);
+    await expect(addAnswer(db, PR, rebase(1), T1)).rejects.toThrow('There is nothing to rebase here');
+  });
+
+  it('is refused a second time while the first is still live, and taken again after a give-up', async () => {
+    const version = await prepped();
+    await addAnswer(db, PR, rebase(version), T1);
+    await expect(addAnswer(db, PR, rebase(version), T2)).rejects.toThrow(Refused);
+    const { answers } = await claim(db, PR, 'service', T2);
+    await giveUp(db, answers.map((a) => a.id), 'see the log', T2);
+    expect((await addAnswer(db, PR, rebase(version), T3)).rebase).toBe(true);
+  });
+
+  it('reaches the Mac service at once, without the grace period, while a plain note still waits it out', async () => {
+    const version = await prepped();
+    await addAnswer(db, PR, rebase(version), T2);
+    await setStatus(db, { repo: 'o/r', n: 6 }, input(), T0);
+    await addAnswer(db, { repo: 'o/r', n: 6 }, answer({ choices: {}, note: 'a thought' }), T2);
+    const got = await unclaimedOlderThan(db, T1);
+    expect(got.map((g) => g.record.pr)).toEqual([5]);
+    expect(got[0]?.answers.map((a) => a.rebase)).toEqual([true]);
+  });
+
+  it('waits out the grace period like any note once a newer status is written', async () => {
+    const version = await prepped();
+    await addAnswer(db, PR, rebase(version), T2);
+    await setStatus(db, PR, input({ gate: 'prep', state: 'paused' }), T2);
+    expect(await unclaimedOlderThan(db, T1)).toEqual([]);
   });
 });
 

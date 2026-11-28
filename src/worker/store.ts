@@ -68,6 +68,7 @@ interface AnswerDbRow {
   gave_up_at: string | null;
   give_up_hint: string | null;
   released_at: string | null;
+  rebase: number;
 }
 
 type Written = { results: { id: number }[] };
@@ -85,7 +86,7 @@ function toAnswer(r: AnswerDbRow): AnswerRow {
   return {
     id: r.id, workId: r.work_id, version: r.version, at: r.at, choices: JSON.parse(r.choices), approval: r.approval, note: r.note,
     claimedAt: r.claimed_at, claimedBy: r.claimed_by, stateBefore: r.state_before, gaveUpAt: r.gave_up_at,
-    giveUpHint: r.give_up_hint, releasedAt: r.released_at,
+    giveUpHint: r.give_up_hint, releasedAt: r.released_at, rebase: r.rebase === 1,
   };
 }
 
@@ -262,12 +263,17 @@ export async function addAnswer(db: Db, ref: ItemRef, a: AnswerInput, now: strin
   const noOtherAnswer = takesTheAnswer
     ? " AND NOT EXISTS (SELECT 1 FROM answer WHERE work_id = ? AND version = ? AND gave_up_at IS NULL AND (approval IS NOT NULL OR choices <> '{}'))"
     : '';
+  // One rebase request per version is enough; a second press while the first waits or runs would start a second session.
+  const noOtherRebase = a.rebase ? ' AND NOT EXISTS (SELECT 1 FROM answer WHERE work_id = ? AND version = ? AND gave_up_at IS NULL AND rebase = 1)' : '';
   const insert = db
     .prepare(
-      `INSERT INTO answer (work_id, version, at, choices, approval, note)
-       SELECT ?, ?, ?, ?, ?, ? WHERE ${STILL_OPEN_AT}${noOtherAnswer} RETURNING id`,
+      `INSERT INTO answer (work_id, version, at, choices, approval, note, rebase)
+       SELECT ?, ?, ?, ?, ?, ?, ? WHERE ${STILL_OPEN_AT}${noOtherAnswer}${noOtherRebase} RETURNING id`,
     )
-    .bind(r.id, a.version, now, JSON.stringify(a.choices), a.approval, a.note, r.id, a.version, ...(takesTheAnswer ? [r.id, a.version] : []));
+    .bind(
+      r.id, a.version, now, JSON.stringify(a.choices), a.approval, a.note, a.rebase ? 1 : 0, r.id, a.version,
+      ...(takesTheAnswer ? [r.id, a.version] : []), ...(a.rebase ? [r.id, a.version] : []),
+    );
 
   const stored = 'EXISTS (SELECT 1 FROM answer WHERE work_id = ? AND version = ? AND at = ? AND IFNULL(approval, \'\') = ? AND note = ?)';
   const storedParams = [r.id, a.version, now, a.approval ?? '', a.note];
@@ -280,7 +286,7 @@ export async function addAnswer(db: Db, ref: ItemRef, a: AnswerInput, now: strin
         .bind(r.gate, now, r.id, a.version, ...storedParams),
     );
   }
-  stmts.push(logStmt(db, r.id, now, 'answer', { version: a.version, choices: a.choices, approval: a.approval, hasNote: a.note !== '' }, stored, storedParams));
+  stmts.push(logStmt(db, r.id, now, 'answer', { version: a.version, choices: a.choices, approval: a.approval, hasNote: a.note !== '', ...(a.rebase ? { rebase: true } : {}) }, stored, storedParams));
 
   const results = (await db.batch(stmts)) as Written[];
   const id = results[0]!.results[0]?.id;
@@ -323,12 +329,14 @@ export async function unclaimedAnswers(db: Db, refs: ItemRef[]): Promise<Found[]
 /**
  * For the Mac service. Records in the working state are left out, whether a claim set it or a session wrote it, so the
  * service never starts a second session beside one that is working. A note to such a record waits for that session's watcher.
+ * A rebase request to the current status doesn't wait out the grace period: it comes at prep complete, where no chat
+ * session is watching.
  */
 export async function unclaimedOlderThan(db: Db, before: string): Promise<Found[]> {
   const { results } = await db
     .prepare(
       `SELECT a.* FROM answer a JOIN work w ON w.id = a.work_id
-       WHERE w.ended_at IS NULL AND a.claimed_at IS NULL AND a.at < ? AND w.state <> 'working'
+       WHERE w.ended_at IS NULL AND a.claimed_at IS NULL AND (a.at < ? OR (a.rebase = 1 AND a.version = w.version)) AND w.state <> 'working'
        ORDER BY a.id`,
     )
     .bind(before)

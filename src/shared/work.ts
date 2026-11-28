@@ -61,6 +61,8 @@ export interface AnswerInput {
   choices: Record<string, string>;
   approval: string | null;
   note: string;
+  /** The owner asked for the PR to be rebased onto its base branch; only at prep complete, with no choices or approval. */
+  rebase?: boolean;
 }
 
 export interface AnswerRow {
@@ -79,6 +81,8 @@ export interface AnswerRow {
   giveUpHint: string | null;
   /** When the owner freed this answer from a silent session's claim, so a fresh session could start on it. */
   releasedAt: string | null;
+  /** The answer asks for the PR to be rebased onto its base branch. */
+  rebase: boolean;
 }
 
 /** The fields of a record a new status works out; the rest come from the item and from the record's start and end. */
@@ -243,6 +247,10 @@ export function checkAnswer(r: WorkRecord, a: AnswerInput): string | null {
   if (a.approval !== null) {
     if (r.state !== 'complete' || r.gate === 'prep') return 'There is nothing to approve here';
     if (!APPROVAL_CHOICES[r.gate].includes(a.approval)) return `"${a.approval}" isn't one of the choices for ${GATE_NAMES[r.gate]}`;
+  }
+  if (a.rebase) {
+    if (r.gate !== 'prep' || r.state !== 'complete') return 'There is nothing to rebase here';
+    if (a.approval !== null || Object.keys(a.choices).length > 0) return 'A rebase request carries no choices';
   }
   const need = noteNeed(a.approval, a.choices);
   if (need !== null && a.note.trim() === '') return NEEDS_A_NOTE[need];

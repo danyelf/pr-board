@@ -163,7 +163,7 @@ describe('turnOf and gatesOf', () => {
 
 describe('checkAnswer', () => {
   const asked = record({ state: 'complete', questions: [parseQuestion('Colour? (**red** | green)', 1)] });
-  const ok = { version: 3, choices: {}, approval: null, note: '' };
+  const ok = { version: 3, choices: {}, approval: null, note: '', rebase: false };
   it('accepts a good answer', () => {
     expect(checkAnswer(asked, { ...ok, choices: { '1': 'green' }, approval: 'looks good, prep for merge' })).toBeNull();
     expect(checkAnswer(asked, { ...ok, choices: { '1': 'other: see note' }, note: 'take it to an issue' })).toBeNull();
@@ -193,6 +193,15 @@ describe('checkAnswer', () => {
   it('refuses a note over the limit', () => {
     expect(checkAnswer(asked, { ...ok, note: 'x'.repeat(2001) })).not.toBeNull();
     expect(checkAnswer(asked, { ...ok, note: 'x'.repeat(2000) })).toBeNull();
+  });
+  it('accepts a rebase request only at prep complete, and only with no choices or approval', () => {
+    const prepped = record({ gate: 'prep', state: 'complete', questions: [] });
+    const rebase = { ...ok, note: 'Rebase onto main', rebase: true };
+    expect(checkAnswer(prepped, rebase)).toBeNull();
+    expect(checkAnswer({ ...prepped, state: 'paused' }, rebase)).toBe('There is nothing to rebase here');
+    expect(checkAnswer({ ...prepped, gate: 'implementation' }, rebase)).toBe('There is nothing to rebase here');
+    const askedAtPrep = { ...prepped, questions: [parseQuestion('Colour? (**red** | green)', 1)] };
+    expect(checkAnswer(askedAtPrep, { ...rebase, choices: { '1': 'red' } })).toBe('A rebase request carries no choices');
   });
   it('accepts a note alone in any state', () => {
     for (const state of ['working', 'paused', 'complete', 'parked'] as const) {

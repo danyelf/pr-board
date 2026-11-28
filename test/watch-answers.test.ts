@@ -21,7 +21,7 @@ function record(over: Partial<WorkRecord> = {}): WorkRecord {
 function answer(over: Partial<AnswerRow> = {}): AnswerRow {
   return {
     id: 10, workId: 1, version: 3, at: '2026-11-08T10:05:00Z', choices: { '1': 'change' }, approval: 'looks good, prep for merge', note: 'tint is strong\nbut fine',
-    claimedAt: null, claimedBy: null, stateBefore: 'complete', gaveUpAt: null, giveUpHint: null, releasedAt: null, ...over,
+    claimedAt: null, claimedBy: null, stateBefore: 'complete', gaveUpAt: null, giveUpHint: null, releasedAt: null, rebase: false, ...over,
   };
 }
 
@@ -231,5 +231,13 @@ describe('describe', () => {
   it('names the issue when the work has no PR yet, and skips questions that got no choice', () => {
     const text = describeAnswers(record({ pr: null, issue: 3 }), [answer({ choices: {}, approval: null, note: '' })]);
     expect(text).toBe('acme/x#3');
+  });
+
+  it('prints the steps for a rebase request to the current status, and warns off one to an earlier status', () => {
+    const asked = answer({ choices: {}, approval: null, note: 'Rebase onto main', rebase: true });
+    expect(describeAnswers(record(), [asked])).toContain('git push --force-with-lease');
+    const old = describeAnswers(record({ version: 4 }), [asked]);
+    expect(old).toContain('no longer applies');
+    expect(old).not.toContain('git push --force-with-lease');
   });
 });

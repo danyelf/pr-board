@@ -118,6 +118,7 @@ Act on each answer:
 | a note asking to move a question to an issue | File a new issue holding the question, its choices, any screenshots and a link back to the PR. Say in the next status that the question moved to the new issue. Don't start work on the new issue. |
 | **file an issue** on a question (answers sent before "other: see note" existed) | Take the default, then file the question as a new issue, as in the row above. |
 | a note with no choices | Read it and act on it. It doesn't change the gate or the state by itself. |
+| **Rebase request** (he pressed "Rebase on the Mac" on a prepped card that has fallen behind its base branch) | Follow the steps printed with it, and do nothing else. |
 
 Read the note whatever the choices say; it can change what they mean.
 

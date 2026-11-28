@@ -135,7 +135,7 @@ function factsFrom(repo: string, node: FactNode, isPr: boolean, report: Report):
   };
   if (!isPr) {
     return {
-      ...base, kind: 'issue', merged: false, isDraft: false, headSha: null, headRef: null, mergeState: null, reviewDecision: null,
+      ...base, kind: 'issue', merged: false, isDraft: false, headSha: null, headRef: null, baseRef: null, mergeState: null, reviewDecision: null,
       checks: null, behindBase: false, linkedIssue: null, stackedOn: null, stackedOnOpen: false, previewUrl: null,
     };
   }
@@ -153,7 +153,7 @@ function factsFrom(repo: string, node: FactNode, isPr: boolean, report: Report):
   }
   return {
     ...base, kind: 'pr', merged: node.merged ?? false, isDraft: node.isDraft ?? false,
-    headSha: node.headRefOid ?? null, headRef: node.headRefName ?? null,
+    headSha: node.headRefOid ?? null, headRef: node.headRefName ?? null, baseRef: node.baseRefName ?? null,
     mergeState: node.mergeStateStatus ?? null, reviewDecision: node.reviewDecision ?? null,
     checks: rollup !== null && (CHECK_STATES as readonly string[]).includes(rollup) ? (rollup as Facts['checks']) : null,
     behindBase: false,

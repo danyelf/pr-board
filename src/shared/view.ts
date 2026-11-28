@@ -71,6 +71,11 @@ export interface CardView {
    * offers to free the answers so the Mac service starts a fresh session on them.
    */
   stuck: { claimedAt: string; quietSince: string } | null;
+  /**
+   * When prep is complete but the PR has fallen behind its base branch or conflicts with it, and no answer is on its
+   * way: the base branch's name. The card then offers a button that asks a Mac session to rebase the PR.
+   */
+  rebase: { base: string } | null;
   links: { pr: string | null; issue: string | null; preview: string | null; merge: string | null };
   screenshots: string[];
   /** What the Worker should change on GitHub so the labels match the card. */
@@ -109,6 +114,9 @@ export const NEEDS_CHANGES_PLACEHOLDER = 'What needs changing?';
 /** The note box's placeholder once a question is answered "other: see note". */
 export const OTHER_PLACEHOLDER = 'What should happen instead?';
 
+const CONFLICTS = 'conflicts';
+const REBASE_FIRST = 'rebase first';
+
 /**
  * Whether the PR can be merged as prep left it; when it can't, the first reason, in a fixed order.
  * `waiting` is true when GitHub hasn't finished checking, so the answer may soon be yes.
@@ -119,8 +127,8 @@ export function readyToMerge(r: WorkRecord, f: Facts | undefined): { ready: true
   if (f.isDraft) return no('draft');
   if (f.stackedOn !== null && f.stackedOnOpen) return no(`after #${f.stackedOn}`);
   if (r.prepSha !== f.headSha) return no('commits since prep');
-  if (f.mergeState === 'DIRTY') return no('conflicts');
-  if (f.mergeState === 'BEHIND' || f.behindBase) return no('rebase first');
+  if (f.mergeState === 'DIRTY') return no(CONFLICTS);
+  if (f.mergeState === 'BEHIND' || f.behindBase) return no(REBASE_FIRST);
   if (f.mergeState === 'UNSTABLE' || f.checks === 'FAILURE' || f.checks === 'ERROR') return no('checks failing');
   if (f.checks === 'PENDING' || f.checks === 'EXPECTED') return no('checks running', true);
   if (f.mergeState === 'UNKNOWN' || f.mergeState === null) return no('GitHub checking', true);
@@ -230,6 +238,16 @@ function issueUrl(repo: string, n: number): string {
   return `https://github.com/${repo}/issues/${n}`;
 }
 
+/** The reasons a rebase onto the base branch would fix. */
+const REBASE_FIXES: ReadonlySet<string> = new Set([REBASE_FIRST, CONFLICTS]);
+
+/** Whether the card offers the rebase button. Not while an answer is on its way, but again once a session gave up on one. */
+function rebaseOffer(ready: ReturnType<typeof readyToMerge> | null, pr: Facts | undefined, answerState: AnswerState | null): CardView['rebase'] {
+  if (ready === null || ready.ready || !REBASE_FIXES.has(ready.reason)) return null;
+  if (answerState !== null && answerState !== 'gave-up') return null;
+  return { base: pr?.baseRef || 'main' };
+}
+
 interface Placed { card: CardView; section: 'waiting' | 'onClaude' | 'quiet'; activity: string }
 
 function recordCard(r: WorkRecord, answers: AnswerRow[], factsOf: (n: number | null) => Facts | undefined, now: Date): Placed | null {
@@ -284,6 +302,7 @@ function recordCard(r: WorkRecord, answers: AnswerRow[], factsOf: (n: number | n
     lastAnswer: found ? { at: found.answer.at, note: found.answer.note, choices: found.answer.choices, approval: found.answer.approval } : null,
     gaveUpHint: found?.state === 'gave-up' ? found.answer.giveUpHint : null,
     stuck: found?.stuck ?? null,
+    rebase: rebaseOffer(ready, pr, answerState),
     links: {
       pr: r.pr !== null ? (pr?.url ?? url) : null,
       issue: issueNumber !== null ? (issue?.url ?? issueUrl(r.repo, issueNumber)) : null,
@@ -304,7 +323,7 @@ function noRecordCard(f: Facts): Placed {
       key: itemKey(f.repo, f.number), repo: f.repo, number: f.number, title: f.title, url: f.url, kind: f.kind,
       version: null, boxes: [], tag: NO_STATUS_TAG, tone: 'owner', sessionGone: false, turn: 'owner', waitingSince: null, startedAt: f.createdAt,
       ask: '', toTest: null, backReason: null, questions: [], approval: null, noteLabel: NOTE_PLACEHOLDER,
-      answerState: null, lastAnswer: null, gaveUpHint: null, stuck: null,
+      answerState: null, lastAnswer: null, gaveUpHint: null, stuck: null, rebase: null,
       links: { pr: f.url, issue: f.linkedIssue !== null ? issueUrl(f.repo, f.linkedIssue) : null, preview: f.previewUrl, merge: null },
       screenshots: f.screenshots,
       // The board keeps labels only on items with a record.
