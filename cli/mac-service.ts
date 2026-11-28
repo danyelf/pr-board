@@ -47,7 +47,7 @@ export interface Config {
   claude: string;
   /** Flags added after the name and the prompt, such as --permission-mode. */
   claudeArgs: string[];
-  /** The model for the sessions that read the backlog and act on a note to a proposal; light work, so a cheaper model. */
+  /** The model for the two backlog sessions. */
   backlogModel: string;
 }
 
@@ -574,6 +574,8 @@ export async function main(argv: string[], deps: ServiceDeps): Promise<number> {
     return path;
   }
 
+  const backlogArgs = ['--model', config.backlogModel];
+
   /**
    * Starts a session that has been claimed on the board. If it can't start, `giveBack` returns the claim, so the
    * next look tries again. `moreArgs` go last, so they win over the same flag in claudeArgs. Returns whether it started.
@@ -688,7 +690,7 @@ export async function main(argv: string[], deps: ServiceDeps): Promise<number> {
     deps.files.mkdir(config.logDir);
     await refuseOwner(gh, ownerAdvice);
     const { proposal } = await boardCall<{ proposal: Proposal }>(deps.board, 'POST', '/api/proposal-note-started', { id: p.id });
-    await launch(p.repo, backlogKey(p.repo), notePrompt(proposal, cwd), cwd, env, logPath, () => boardCall(deps.board, 'POST', '/api/proposal-note-unstarted', { id: p.id }), ['--model', config.backlogModel]);
+    await launch(p.repo, backlogKey(p.repo), notePrompt(proposal, cwd), cwd, env, logPath, () => boardCall(deps.board, 'POST', '/api/proposal-note-unstarted', { id: p.id }), backlogArgs);
   }
 
   async function startProposalSession(repo: RepoConfig, p: Proposal): Promise<void> {
@@ -704,7 +706,7 @@ export async function main(argv: string[], deps: ServiceDeps): Promise<number> {
     deps.files.mkdir(config.logDir);
     await refuseOwner(gh, ownerAdvice);
     const { skip } = await boardCall<{ proposal: Proposal; skip: Skip[] }>(deps.board, 'POST', '/api/proposal-claim', { id: p.id });
-    await launch(p.repo, backlogKey(p.repo), proposalPrompt(p.repo, cwd, skip), cwd, env, logPath, () => boardCall(deps.board, 'POST', '/api/proposal-unclaim', { id: p.id }), ['--model', config.backlogModel]);
+    await launch(p.repo, backlogKey(p.repo), proposalPrompt(p.repo, cwd, skip), cwd, env, logPath, () => boardCall(deps.board, 'POST', '/api/proposal-unclaim', { id: p.id }), backlogArgs);
   }
 
   async function startPickupSession(repo: RepoConfig, u: Pickup, reason: string | null): Promise<void> {

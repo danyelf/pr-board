@@ -510,7 +510,6 @@ describe('mac-service', () => {
     const s = w.started[0]!;
     expect(s.cmd).toBe(CLAUDE);
     expect(s.args.slice(0, 3)).toEqual(['--name', 'acme/x#5 answers', '-p']);
-    // An answers session runs on the default model: only the backlog sessions get --model.
     expect(s.args.slice(4)).toEqual(['--permission-mode', 'acceptEdits']);
     expect(s.opts.cwd).toBe(`${HOME}/code/x/.claude/worktrees/feature-a`);
     expect(s.opts.env.GH_TOKEN).toBe('tok-123');
@@ -1255,12 +1254,13 @@ describe('mac-service and the backlog', () => {
 
   it('with a note, carries out the choices and then starts a session for the note', async () => {
     const w = new World();
-    w.config({ claudeArgs: ['--permission-mode', 'auto'], backlogModel: 'haiku' });
+    w.config({ claudeArgs: ['--permission-mode', 'auto', '--model', 'opus'], backlogModel: 'haiku' });
     w.board.proposals.push(written({ note: 'also #19, and not #24 yet' }));
     await run(w, ['--once']);
     expect(w.board.proposals[0]).toMatchObject({ doneAt: null, noteStartedAt: expect.any(String) });
     const s = w.started.find((x) => x.args[1] === 'acme/x backlog')!;
-    expect(s.args.slice(4)).toEqual(['--permission-mode', 'auto', '--model', 'haiku']);
+    // The later --model is the one claude uses.
+    expect(s.args.slice(4)).toEqual(['--permission-mode', 'auto', '--model', 'opus', '--model', 'haiku']);
     expect(s.opts.cwd).toBe(BACKLOG_DIR);
     expect(s.args[3]).toContain('The note: also #19, and not #24 yet');
     expect(s.args[3]).toContain('#25 Stop hook → pick up');
