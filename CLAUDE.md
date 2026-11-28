@@ -14,7 +14,7 @@ Danyel works in auto mode with an allowlist of simple commands (`git …`, `pnpm
 
 ## Testing a change yourself
 
-The `pr-status` skill asks you to test a change yourself before implementation complete, without anyone else seeing it. These ways of doing that work in this project:
+The `pr-status` skill's "Test it yourself first" section applies. These ways of doing it work in this project:
 
 - **A fresh local board.** Make a scratch folder (`mktemp -d /tmp/pr-board-test.XXXX`), then `pnpm exec wrangler d1 migrations apply pr-board --local --persist-to <scratch>` and `pnpm dev --persist-to <scratch>` (run it in the background; Wrangler prints the port). The board in the primary checkout's `.wrangler` is left alone.
 - **The GitHub token.** Put `GITHUB_TOKEN=dummy` and `ALLOW_LOCAL=1` in the worktree's `.dev.vars` (git-ignored). With the dummy token the page still draws every card, under a "GitHub said 401" banner, but without titles or GitHub facts, and the Worker can set no labels.

@@ -54,7 +54,7 @@ The rules the command enforces:
 - **Forward needs the earlier gate approved.** You can't move to implementation while design is unapproved, or to prep while implementation is unapproved. Nothing starts at prep, and prep needs a PR, not an issue.
 - **Back needs `--reason`.** Going back clears the approvals of that gate and every later one. The card shows the reason.
 - Every `--question` has choices with exactly one in bold as the default, like `(**leave** | change)`. Questions are replaced each time: repeat `--question` for every question still open. The board adds an "other: see note" choice to each of your questions itself; don't write it in (the command refuses it).
-- `--to-test` is required at implementation complete. It is the one-line summary of the testing you did yourself (see "Test it yourself first" below), in three parts: what you checked and how it came out, what only Danyel can judge, and what you didn't check and why. For example: "6 steps checked, all as expected (PR description, Tested). To judge: whether the stuck line reads well. Not checked: the Mac service picking up freed answers, since it would start a real session." It is never a list of steps for him to carry out.
+- `--to-test` is required at implementation complete. It is the one-line summary of the testing you did yourself (see "Test it yourself first" below), in three parts: what you checked and how it came out, what only Danyel can judge (does it look right, does the wording read well, is it the behaviour he wanted), and what you didn't check and why. For example: "6 steps checked, all as expected (PR description, Tested). To judge: whether the new message reads well. Not checked: the deploy, since it would change the live site." It is never a list of steps for him to carry out.
 - Each of `--ask`, `--to-test`, `--question` and `--reason` is one line. Write several items as `1) … 2) … 3) …` on one line.
 - When a PR's status hands it to Danyel (paused or complete), the command also asks him to review it on GitHub, so GitHub notifies him.
 
@@ -87,7 +87,7 @@ Before implementation complete, test the change yourself, the way Danyel would i
 - Stay within what nobody else would see: local servers, scratch databases, made-up inputs, headless browsers, and reading (not writing) GitHub and the board. Where you can, create test data through the program's own interface rather than writing to its database directly, so the test goes the way real use does.
 - Never post, comment, set labels, write to the live board, deploy or start a real Claude session to test. Name what that leaves out under "Not checked".
 - The project's CLAUDE.md may say how to do this for that project. Follow it.
-- Write the results in a **Tested** section of the PR description: each step, what happened, the before and after where it helps, and the screenshots (the card shows the PR description's images). Then put the one-line summary in `--to-test`: what you checked and how it came out, what only Danyel can judge (does it look right, does the wording read well, is it the behaviour he wanted), and what you didn't check and why.
+- Write the results in a **Tested** section of the PR description: each step, what happened, the before and after where it helps, and the screenshots (the card shows the PR description's images). Then put the one-line summary in `--to-test`, in the three parts described under "Writing a status".
 
 ## The end-of-turn hook
 
