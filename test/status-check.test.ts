@@ -12,6 +12,14 @@ interface Setup {
   throwOn?: string;
   headPrs?: number[];
   branch?: string;
+  /** Items GitHub says are closed (a merged PR is closed too); all others are open. */
+  closed?: number[];
+  /** Items GitHub says are issues; all others are PRs. */
+  issues?: number[];
+  /** The repo's open PRs, for telling whether work on an issue has started. */
+  openPrs?: { body?: string; headRefName?: string }[];
+  localBranches?: string[];
+  remoteBranches?: string[];
 }
 
 function fake(setup: Setup = {}) {
@@ -22,11 +30,24 @@ function fake(setup: Setup = {}) {
     if (args[0] === 'repo' && args[1] === 'view') {
       return opts?.cwd?.endsWith('torahmap') ? 'danyelf/torahmap\n' : 'other/repo\n';
     }
-    if (args[0] === 'pr' && args[1] === 'list') return JSON.stringify((setup.headPrs ?? []).map((number) => ({ number })));
+    if (args[0] === 'pr' && args[1] === 'list' && args.includes('--head')) return JSON.stringify((setup.headPrs ?? []).map((number) => ({ number })));
+    if (args[0] === 'pr' && args[1] === 'list') return JSON.stringify(setup.openPrs ?? []);
     if (args[0] === 'pr' && args[1] === 'view') return '574\n';
+    const issue = /^repos\/[^/]+\/[^/]+\/issues\/(\d+)$/.exec(args[1] ?? '');
+    if (args[0] === 'api' && issue) {
+      const n = Number(issue[1]);
+      return JSON.stringify({
+        state: setup.closed?.includes(n) ? 'closed' : 'open',
+        ...(setup.issues?.includes(n) ? {} : { pull_request: { url: 'x' } }),
+      });
+    }
+    const refs = /^repos\/[^/]+\/[^/]+\/git\/matching-refs\/heads\/(.+)$/.exec(args[1] ?? '');
+    if (args[0] === 'api' && refs) {
+      return JSON.stringify((setup.remoteBranches ?? []).filter((b) => b.startsWith(refs[1]!)).map((b) => ({ ref: `refs/heads/${b}` })));
+    }
     throw new Error(`unexpected gh call: ${line}`);
   };
-  const git: Gh = async () => `${setup.branch ?? 'feature-x'}\n`;
+  const git: Gh = async (args) => args.includes('branch') ? `${(setup.localBranches ?? ['main']).join('\n')}\n` : `${setup.branch ?? 'feature-x'}\n`;
   const fakeFetch = (async (url: string) => {
     asked.push(String(url));
     if (setup.boardDown) throw new Error('network down');
@@ -158,6 +179,72 @@ describe('status-check hook', () => {
     expect(stale.block?.reason).toContain('danyelf/torahmap#12');
     const fresh = await run('issue-comment.jsonl', { record: { writtenAt: '2026-11-05T10:30:00Z' } });
     expect(fresh.out).toEqual([]);
+  });
+
+  it('does not ask about a closed or merged PR with no record', async () => {
+    expect((await run('pr-comment.jsonl', { record: null, closed: [574] })).out).toEqual([]);
+  });
+
+  it('does not ask about a closed item whose record is out of date', async () => {
+    expect((await run('pr-comment.jsonl', { record: { writtenAt: '2026-11-05T09:00:00Z' }, closed: [574] })).out).toEqual([]);
+  });
+
+  it('still asks about an open PR with no record', async () => {
+    const r = await run('pr-comment.jsonl', { record: null });
+    expect(r.block?.reason).toContain('danyelf/torahmap#574 has no status on the board');
+  });
+
+  it('asks about an item when GitHub cannot say whether it is open', async () => {
+    const r = await run('pr-comment.jsonl', { record: null, throwOn: 'issues/574' });
+    expect(r.block?.reason).toContain('danyelf/torahmap#574 has no status on the board');
+  });
+
+  it('does not ask about a closed issue with no record', async () => {
+    expect((await run('issue-comment.jsonl', { record: null, issues: [12], closed: [12], localBranches: ['issue-12'] })).out).toEqual([]);
+  });
+
+  it('does not ask about an open issue with no record when nothing shows work on it', async () => {
+    const r = await run('issue-comment.jsonl', {
+      record: null, issues: [12],
+      openPrs: [{ body: 'Closes #120', headRefName: 'issue-120' }],
+      localBranches: ['main', 'issue-121'], remoteBranches: ['issue-123'],
+    });
+    expect(r.out).toEqual([]);
+  });
+
+  it('asks about an open issue with no record when an open PR links it', async () => {
+    const r = await run('issue-comment.jsonl', { record: null, issues: [12], openPrs: [{ body: 'Some work.\n\nCloses #12', headRefName: 'feature' }] });
+    expect(r.block?.reason).toContain('danyelf/torahmap#12 has no status on the board');
+  });
+
+  it("asks about an open issue with no record when an open PR's branch is named for it", async () => {
+    const r = await run('issue-comment.jsonl', { record: null, issues: [12], openPrs: [{ body: '', headRefName: 'issue-12' }] });
+    expect(r.block?.reason).toContain('danyelf/torahmap#12');
+  });
+
+  it('asks about an open issue with no record when a local branch is named for it', async () => {
+    const r = await run('issue-comment.jsonl', { record: null, issues: [12], localBranches: ['main', 'danyel/issue-12-fix'] });
+    expect(r.block?.reason).toContain('danyelf/torahmap#12');
+  });
+
+  it('asks about an open issue with no record when a GitHub branch is named for it', async () => {
+    const r = await run('issue-comment.jsonl', { record: null, issues: [12], remoteBranches: ['issue-12'] });
+    expect(r.block?.reason).toContain('danyelf/torahmap#12');
+  });
+
+  it('checks only the commands since the last Stop-hook run', async () => {
+    const r = await run('after-stop.jsonl');
+    expect(r.block?.reason).toContain('#574');
+    expect(r.block?.reason).not.toContain('#500');
+  });
+
+  it('does not block again for commands checked at an earlier stop', async () => {
+    expect((await run('after-stop-quiet.jsonl')).out).toEqual([]);
+  });
+
+  it('counts a status written before the last stop as fresh', async () => {
+    const r = await run('after-stop.jsonl', { record: { writtenAt: '2026-11-05T10:01:30Z' } });
+    expect(r.out).toEqual([]);
   });
 
   it('reads repo from api paths and -R flags, and skips pr-status calls', async () => {

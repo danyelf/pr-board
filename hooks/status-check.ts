@@ -16,6 +16,7 @@ interface Touched extends Ref { kind: 'pr' | 'issue' | 'unknown' }
 
 interface Entry {
   type?: string;
+  subtype?: string;
   timestamp?: string;
   cwd?: string;
   isMeta?: boolean;
@@ -237,6 +238,47 @@ async function standing(item: Touched, turnStart: number, deps: HookDeps): Promi
   }
 }
 
+/** Whether a branch name says it is for this issue, like `issue-25` or `danyel/issue-25-fix`. */
+function branchIsFor(branch: string, n: number): boolean {
+  return new RegExp(`(?:^|[^a-z0-9])issue-${n}(?![0-9])`, 'i').test(branch);
+}
+
+/** Whether a PR description links this issue with `Closes`, `Fixes` or `Refs #n` (or their other forms). */
+function bodyLinks(body: string, n: number): boolean {
+  return new RegExp(`\\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|refs?)\\s+#${n}(?![0-9])`, 'i').test(body);
+}
+
+/**
+ * Whether an item that would block is still worth asking about. A closed or merged item is not. An open issue with no
+ * record is only when work on it looks started: an open PR names it, or a branch named for it exists. When GitHub
+ * can't be asked, the item is kept, so the hook blocks rather than letting something through silently.
+ */
+async function stillOpen(item: Touched, hasRecord: boolean, dirs: string[], deps: HookDeps): Promise<boolean> {
+  const repoPath = `repos/${item.owner}/${item.repo}`;
+  let isPr: boolean;
+  try {
+    const issue = JSON.parse(await deps.gh(['api', `${repoPath}/issues/${item.n}`])) as { state?: string; pull_request?: unknown };
+    if (issue.state !== 'open') return false;
+    isPr = issue.pull_request !== undefined && issue.pull_request !== null;
+  } catch {
+    return true;
+  }
+  if (hasRecord || isPr) return true;
+  try {
+    const prs = JSON.parse(await deps.gh(['pr', 'list', '-R', `${item.owner}/${item.repo}`, '--state', 'open', '--json', 'body,headRefName', '--limit', '100'])) as
+      { body?: string; headRefName?: string }[];
+    if (prs.some((pr) => bodyLinks(pr.body ?? '', item.n) || branchIsFor(pr.headRefName ?? '', item.n))) return true;
+    for (const dir of dirs) {
+      const local = await deps.git(['-C', dir, 'branch', '-a', '--format=%(refname:short)']);
+      if (local.split('\n').some((b) => branchIsFor(b.trim(), item.n))) return true;
+    }
+    const remote = JSON.parse(await deps.gh(['api', `${repoPath}/git/matching-refs/heads/issue-${item.n}`])) as { ref?: string }[];
+    return remote.some((r) => branchIsFor((r.ref ?? '').replace(/^refs\/heads\//, ''), item.n));
+  } catch {
+    return true;
+  }
+}
+
 export async function main(deps: HookDeps): Promise<number> {
   const out = deps.out ?? ((l) => console.log(l));
   const err = deps.err ?? ((l) => console.error(l));
@@ -269,11 +311,18 @@ export async function main(deps: HookDeps): Promise<number> {
     }
     if (turnStart === null) return 0;
 
+    // A background notice can wake the session after the turn's last stop. Commands checked at that stop are not
+    // checked again, so only those since the later of the owner's message and the last Stop-hook run are read.
+    let since = turnStart;
+    for (const e of entries) {
+      if (e.type === 'system' && e.subtype === 'stop_hook_summary' && e.timestamp) since = Math.max(since, Date.parse(e.timestamp));
+    }
+
     const uses: ToolUse[] = [];
     for (const e of entries) {
       if (e.type !== 'assistant' || !e.timestamp) continue;
       const at = Date.parse(e.timestamp);
-      if (at < turnStart) continue;
+      if (at < since) continue;
       for (const p of contentParts(e)) {
         const command = (p.input as { command?: unknown } | undefined)?.command;
         if (p.type === 'tool_use' && p.name === 'Bash' && typeof command === 'string') {
@@ -297,8 +346,18 @@ export async function main(deps: HookDeps): Promise<number> {
     const noRecord: string[] = [];
     for (const [ref, item] of touched) {
       const s = await standing(item, turnStart, deps);
+      if (s === 'ok') continue;
+      if (input.cwd) {
+        try {
+          await repoOf(deps, input.cwd, cache);
+        } catch {
+          // Only used to look for local branches; without it the PRs and the GitHub branches are still looked at.
+        }
+      }
+      const dirs = [...cache].filter(([, r]) => r.owner === item.owner && r.repo === item.repo).map(([dir]) => dir);
+      if (!(await stillOpen(item, s === 'stale', dirs, deps))) continue;
       if (s === 'stale') stale.push(ref);
-      else if (s === 'no-record') noRecord.push(ref);
+      else noRecord.push(ref);
     }
 
     const command = `node ${PR_STATUS_SCRIPT} set <ref> --gate … --state …`;
