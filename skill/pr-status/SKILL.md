@@ -38,7 +38,7 @@ pr-status set <owner/repo#N | #N> \
   --state working|paused|complete|parked \
   --ask "what you need from him, in one line" \
   --question "Colour of the button? (**red** | green)" \
-  --to-test "what to open, what to try, what should happen"
+  --to-test "what you tested and saw, what only he can judge, what you didn't check"
 ```
 
 Other flags, used only when they apply:
@@ -54,8 +54,8 @@ The rules the command enforces:
 - **Forward needs the earlier gate approved.** You can't move to implementation while design is unapproved, or to prep while implementation is unapproved. Nothing starts at prep, and prep needs a PR, not an issue.
 - **Back needs `--reason`.** Going back clears the approvals of that gate and every later one. The card shows the reason.
 - Every `--question` has choices with exactly one in bold as the default, like `(**leave** | change)`. Questions are replaced each time: repeat `--question` for every question still open. The board adds an "other: see note" choice to each of your questions itself; don't write it in (the command refuses it).
-- `--to-test` is required at implementation complete. Put the steps there: what to open, what to try, what should happen.
-- Each of `--ask`, `--to-test`, `--question` and `--reason` is one line. Write several steps as `1) … 2) … 3) …` on one line.
+- `--to-test` is required at implementation complete. It is the one-line summary of the testing you did yourself (see "Test it yourself first" below), in three parts: what you checked and how it came out, what only Danyel can judge (does it look right, does the wording read well, is it the behaviour he wanted), and what you didn't check and why. For example: "6 steps checked, all as expected (PR description, Tested). To judge: whether the new message reads well. Not checked: the deploy, since it would change the live site." It is never a list of steps for him to carry out.
+- Each of `--ask`, `--to-test`, `--question` and `--reason` is one line. Write several items as `1) … 2) … 3) …` on one line.
 - When a PR's status hands it to Danyel (paused or complete), the command also asks him to review it on GitHub, so GitHub notifies him.
 
 ## When to write each status
@@ -64,7 +64,7 @@ The rules the command enforces:
 - **Starting work with no design step** (a small fix, or a change Danyel will judge from the built thing): the first status is `--gate implementation --state working --no-design`.
 - **Design ready for him**: `--gate design --state complete`, with an `--ask` saying what to look at.
 - **After "approve, build it"**: `--gate implementation --state working`.
-- **Built and ready for his look**: `--gate implementation --state complete --to-test "…"`.
+- **Built and ready for his look**: test it yourself first (see "Test it yourself first" below), then `--gate implementation --state complete --to-test "…"`.
 - **After "looks good, prep for merge"**: run prep for merge (the `prep-for-merge` skill). It starts with `--gate prep --state working`, and ends with `--state complete` (the board then checks for itself whether GitHub would let the PR merge, and shows it green or red), or with `--state paused` and questions when a decision is Danyel's.
 - **You need a decision to go on**: `--state paused` with the questions, in whatever gate you are in.
 - **Stuck on something outside you both**: `--state parked --ask "what it waits on"`.
@@ -78,6 +78,16 @@ pr-status ok <owner/repo#N>
 ```
 
 `show <ref>` prints the record as JSON. (`import` exists only for moving the old statuses over to the board; don't use it.)
+
+## Test it yourself first
+
+Before implementation complete, test the change yourself, the way Danyel would if he had to. Don't hand him steps to carry out; hand him what you saw.
+
+- Run the change as a person would, not only the automated tests: start it, drive it, look at the result. Take screenshots of anything on a page.
+- Stay within what nobody else would see: local servers, scratch databases, made-up inputs, headless browsers, and reading (not writing) GitHub and the board. Where you can, create test data through the program's own interface rather than writing to its database directly, so the test goes the way real use does.
+- Never post, comment, set labels, write to the live board, deploy or start a real Claude session to test. Name what that leaves out under "Not checked".
+- The project's CLAUDE.md may say how to do this for that project. Follow it.
+- Write the results in a **Tested** section of the PR description: each step, what happened, the before and after where it helps, and the screenshots (the card shows the PR description's images). Then put the one-line summary in `--to-test`, in the three parts described under "Writing a status".
 
 ## The end-of-turn hook
 
