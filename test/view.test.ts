@@ -260,16 +260,60 @@ describe('answer state', () => {
     expect(c.tag).toBe('working');
   });
 
-  it('is picked up when a session claimed it, and stalled once the claim is old', () => {
+  describe('a session\'s claim', () => {
     const r = record({ state: 'working', ask: 'Working on your answers' });
-    const fresh = state([answer({ at: ago(30), claimedAt: ago(20), claimedBy: 'session' })], r);
-    expect(fresh.answerState).toBe('picked-up');
-    expect(fresh.tag).toBe('working');
-    const claimedAt = new Date(NOW.getTime() - WORKING_STALLS_MS).toISOString();
-    const old = state([answer({ at: ago(70), claimedAt, claimedBy: 'session' })], r);
-    expect(old.answerState).toBe('stalled');
-    expect(old.tag).toBe('picked up, nothing since');
-    expect(old.waitingSince).toBe(claimedAt);
+    const stallMin = WORKING_STALLS_MS / MIN;
+    const quietFacts = facts({ lastActivityAt: ago(500) });
+    const claimed = (claimedAtMin: number) => answer({ id: 1, at: ago(claimedAtMin + 5), claimedAt: ago(claimedAtMin), claimedBy: 'session' });
+
+    it('is picked up while fresh', () => {
+      const c = only([r], [claimed(20)], [quietFacts]);
+      expect(c.answerState).toBe('picked-up');
+      expect(c.tag).toBe('working');
+      expect(c.stuck).toBeNull();
+    });
+
+    it('may be stuck once nothing has come from the session for the stall time, counted from the claim', () => {
+      const c = only([r], [claimed(stallMin)], [quietFacts]);
+      expect(c.answerState).toBe('stalled');
+      expect(c.tag).toBe('may be stuck');
+      expect(c.turn).toBe('owner');
+      expect(c.waitingSince).toBe(ago(stallMin));
+      expect(c.stuck).toEqual({ claimedAt: ago(stallMin), quietSince: ago(stallMin) });
+    });
+
+    it('is not stuck while the item is active on GitHub or the record was confirmed since the claim', () => {
+      expect(only([r], [claimed(300)], [facts({ lastActivityAt: ago(stallMin - 1) })]).answerState).toBe('picked-up');
+      expect(only([{ ...r, confirmedAt: ago(stallMin - 1) }], [claimed(300)], [quietFacts]).answerState).toBe('picked-up');
+    });
+
+    it('counts the stuck time from the last sign of life', () => {
+      const c = only([r], [claimed(300)], [facts({ lastActivityAt: ago(stallMin + 60) })]);
+      expect(c.stuck).toEqual({ claimedAt: ago(300), quietSince: ago(stallMin + 60) });
+      expect(c.waitingSince).toBe(ago(stallMin + 60));
+    });
+
+    it('shows as stuck even when a later note waits unclaimed, since the stuck claim is why it waits', () => {
+      const c = only([r], [claimed(300), answer({ id: 2, at: ago(30) })], [quietFacts]);
+      expect(c.answerState).toBe('stalled');
+      expect(c.lastAnswer?.at).toBe(ago(30));
+    });
+
+    it('is not stuck once the record has left the working state', () => {
+      const paused2 = record({ state: 'paused', questions: paused.questions });
+      expect(only([paused2], [claimed(300)], [quietFacts]).stuck).toBeNull();
+    });
+  });
+
+  it('gives answers freed from a stuck claim a fresh grace period from when they were freed', () => {
+    const freed = answer({ at: ago(300), releasedAt: ago(5) });
+    const c = state([freed]);
+    expect(c.answerState).toBe('awaiting-pickup');
+    expect(c.tag).toBe('sent');
+    expect(c.turn).toBe('claude');
+    const late = state([answer({ at: ago(300), releasedAt: ago(11) })]);
+    expect(late.answerState).toBe('not-picked-up');
+    expect(late.waitingSince).toBe(ago(11));
   });
 
   it('is waiting for pickup when any answer is unclaimed, even if another was claimed', () => {

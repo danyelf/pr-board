@@ -223,6 +223,35 @@ describe('the API', () => {
     });
   });
 
+  describe('/api/start-again', () => {
+    async function seedClaimed() {
+      const rec = await seedPaused(h);
+      await call(h, 'owner', 'POST', '/api/answer', { repo: 'o/r', number: 5, version: rec.version, choices: { '1': 'grey' }, approval: null, note: '' });
+      assert.equal((await call(h, 'claude', 'POST', '/api/claim', { repo: 'o/r', number: 5, by: 'session' })).status, 200);
+      return rec;
+    }
+    it('frees the claim and returns the fresh card, waiting for a session', async () => {
+      const rec = await seedClaimed();
+      const res = await call(h, 'owner', 'POST', '/api/start-again', { repo: 'o/r', number: 5, version: rec.version });
+      const body = (await res.json()) as { card: { answerState: string; ask: string; turn: string } };
+      assert.equal(res.status, 200);
+      assert.equal(body.card.answerState, 'awaiting-pickup');
+      assert.equal(body.card.ask, 'You asked to start again; waiting for a Mac session');
+      assert.equal(body.card.turn, 'claude');
+    });
+    it('answers 409 with the card when there is no session claim to free', async () => {
+      const rec = await seedPaused(h);
+      const res = await call(h, 'owner', 'POST', '/api/start-again', { repo: 'o/r', number: 5, version: rec.version });
+      const body = (await res.json()) as { error: string; card: { version: number } };
+      assert.equal(res.status, 409);
+      assert.match(body.error, /changed since you opened it/);
+      assert.equal(body.card.version, rec.version);
+    });
+    it('is for the owner only', async () => {
+      assert.equal((await call(h, 'claude', 'POST', '/api/start-again', { repo: 'o/r', number: 5, version: 1 })).status, 403);
+    });
+  });
+
   describe('/api/board', () => {
     it('lists the cards', async () => {
       await seedPaused(h);

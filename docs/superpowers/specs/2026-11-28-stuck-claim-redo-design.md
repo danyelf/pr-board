@@ -39,11 +39,11 @@ Anti-goal: two sessions working in the same worktree at once. The button can cau
 
 **Sign of life.** The stretch is measured from the newest of: the session's claim, a confirmation of the record (`pr-status ok`), and the item's last activity on GitHub (`Facts.lastActivityAt`, which moves with a push, a comment or a review). A new status ends the stall by itself, since it moves the record to a new version. For an item that is only an issue, a push to its branch isn't seen; that's accepted.
 
-**How long.** One hour from the last sign of life, keeping `WORKING_STALLS_MS` as it is. Now that activity resets it, a session that keeps working never trips it. (Question on the board.)
+**How long.** One hour from the last sign of life, keeping `WORKING_STALLS_MS` as it is. Now that activity resets it, a session that keeps working never trips it. (Danyel chose this on the board.)
 
 **Precedence.** When a session claim is stuck, the card shows "may be stuck" even if a later note is waiting unclaimed, because the stuck claim is why that note waits.
 
-**The card** (middle of the mockup): the gate box says **may be stuck**, the age in the corner counts from the last sign of life, and a line under the answer reads "A session picked up your answers at 20:18 and nothing has come from it for 3 h." followed by a small button, **Start again on the Mac**. The note box stays: a note sent now is included in the fresh start. No confirmation step. (Question on the board.)
+**The card** (middle of the mockup): the gate box says **may be stuck**, the age in the corner counts from the last sign of life, and a line under the answer reads "A session picked up your answers at 20:18 and nothing has come from it for 3 h." followed by a small button, **Start again on the Mac**. The note box stays: a note sent now is included in the fresh start. Pressing the button first asks to confirm, warning that if the old session is still running the two will work in the same worktree at once (Danyel chose a confirm step on the board). As built: `docs/mockups/stuck-claim-built-1-stuck.png`, `-2-confirm.png`, `-3-after.png`.
 
 **Pressing it** calls a new owner-only endpoint on the Worker, beside the answer endpoint. In one batch it:
 

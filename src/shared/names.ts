@@ -19,6 +19,8 @@ export const WORKING_ASK = 'Working on your answers';
 export const SERVICE_WORKING_ASK = 'A Mac session is working on your answers';
 /** Written when that session ended without handing the item on; it hands it to the owner. */
 export const GAVE_UP_ASK = 'A Mac session gave up on your answers';
+/** Written when the owner frees the answers a silent session claimed, so the Mac service starts a fresh one. */
+export const START_AGAIN_ASK = 'You asked to start again; waiting for a Mac session';
 
 /** The longest note an answer may carry. */
 export const NOTE_MAX = 2000;
@@ -32,8 +34,8 @@ export const PICKUP_GRACE_MS = 10 * 60 * 1000;
 export const SESSION_LIMIT_MS = 60 * 60 * 1000;
 
 /**
- * How long the watcher's "Working on your answers" may stand unchanged before the board says nothing
- * has happened since the pickup: as long as a session the Mac service starts may run.
+ * How long a session that claimed answers may go with no sign of life (no confirmation, nothing new on GitHub)
+ * before the board says it may be stuck: as long as a session the Mac service starts may run.
  */
 export const WORKING_STALLS_MS = SESSION_LIMIT_MS;
 

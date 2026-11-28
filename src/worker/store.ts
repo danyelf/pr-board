@@ -2,7 +2,7 @@
 // Every write is one `db.batch`, which D1 runs as a single transaction. Statements in a batch can't read each
 // other's results from JavaScript, so a statement that must depend on an earlier one asks the database itself
 // (a `WHERE EXISTS` over what the earlier statement wrote).
-import { GAVE_UP_ASK, SERVICE_WORKING_ASK, WORKING_ASK } from '../shared/names.ts';
+import { GAVE_UP_ASK, SERVICE_WORKING_ASK, START_AGAIN_ASK, WORKING_ASK } from '../shared/names.ts';
 import {
   APPROVAL_CHOICES, Refused, applySet, checkAnswer, itemKey, turnOf, type AnswerInput, type AnswerRow, type Found, type RecordFields, type State,
   type StatusInput, type WorkRecord,
@@ -24,7 +24,7 @@ export interface ItemRef {
   repo: string;
   n: number;
 }
-type Actor = 'status' | 'answer' | 'claim' | 'service' | 'switch-over';
+type Actor = 'status' | 'answer' | 'claim' | 'service' | 'switch-over' | 'start-again';
 
 interface WorkRow {
   id: number;
@@ -67,6 +67,7 @@ interface AnswerDbRow {
   turn_since_before: string | null;
   gave_up_at: string | null;
   give_up_hint: string | null;
+  released_at: string | null;
 }
 
 type Written = { results: { id: number }[] };
@@ -84,7 +85,7 @@ function toAnswer(r: AnswerDbRow): AnswerRow {
   return {
     id: r.id, workId: r.work_id, version: r.version, at: r.at, choices: JSON.parse(r.choices), approval: r.approval, note: r.note,
     claimedAt: r.claimed_at, claimedBy: r.claimed_by, stateBefore: r.state_before, gaveUpAt: r.gave_up_at,
-    giveUpHint: r.give_up_hint,
+    giveUpHint: r.give_up_hint, releasedAt: r.released_at,
   };
 }
 
@@ -428,6 +429,43 @@ export async function giveUp(db: Db, answerIds: number[], hint: string, now: str
       .bind(now, hint, ...answerIds),
     logStmt(db, first.work_id, now, 'service', { gaveUp: answerIds, hint }, gaveUp, [first.id, now]),
   ]);
+}
+
+/**
+ * The owner asks to start again on answers a session claimed and then went silent on. The claims are cleared and
+ * the answers stamped with the time they were freed, so the Mac service picks them up as it does any unclaimed answer;
+ * the record is handed back the way a give-up hands it back, with an ask saying a fresh session is coming. It refuses
+ * when the version the owner saw is gone, or when no session claim is live any more.
+ */
+export async function startAgain(db: Db, ref: ItemRef, version: number, now: string): Promise<void> {
+  const changed = 'This changed since you opened it. Reload the card.';
+  const r = await findWork(db, ref);
+  if (!r || r.version !== version || r.state !== 'working') throw new Refused(changed);
+  const { results } = await db
+    .prepare(
+      `SELECT * FROM answer WHERE work_id = ? AND claimed_by = 'session' AND claimed_at_version = ? AND claimed_at IS NOT NULL AND gave_up_at IS NULL ORDER BY id`,
+    )
+    .bind(r.id, r.version)
+    .all<AnswerDbRow>();
+  const answerIds = results.map((a) => a.id);
+  const first = await claimedFrom(db, answerIds);
+  if (!first || first.state_before === null) throw new Refused(changed);
+  const handBackTo = first.state_before === 'paused' || first.state_before === 'complete' ? first.state_before : 'paused';
+  // The answers are freed only if the record was handed back just now, so a status written meanwhile leaves them claimed.
+  const handedBack = 'EXISTS (SELECT 1 FROM work WHERE id = ? AND version = ? AND state = ? AND ask = ? AND turn_since = ?)';
+  const handedBackParams = [r.id, r.version, handBackTo, START_AGAIN_ASK, now];
+  const batch = (await db.batch([
+    putRecordBack(db, first, answerIds, handBackTo, START_AGAIN_ASK, now),
+    db
+      .prepare(
+        `UPDATE answer SET claimed_at = NULL, claimed_by = NULL, claimed_at_version = NULL, state_before = NULL, ask_before = NULL, turn_since_before = NULL,
+           released_at = ?
+         WHERE id IN (${placeholders(answerIds.length)}) AND claimed_at IS NOT NULL AND gave_up_at IS NULL AND ${handedBack} RETURNING id`,
+      )
+      .bind(now, ...answerIds, ...handedBackParams),
+    logStmt(db, r.id, now, 'start-again', { released: answerIds, version: r.version }, handedBack, handedBackParams),
+  ])) as Written[];
+  if (batch[1]!.results.length === 0) throw new Refused(changed);
 }
 
 /** Answers claimed by the service that it hasn't given up on, while the record is still at the version it had when they were claimed. */

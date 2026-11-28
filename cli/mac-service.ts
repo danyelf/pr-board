@@ -197,12 +197,17 @@ function worktreeOn(porcelain: string, branch: string): string | null {
   return null;
 }
 
-/** What the fresh session is told: the answers, as the watcher prints them, and where to act on them. */
-function promptFor(ref: Ref, cwd: string, described: string): string {
+/**
+ * What the fresh session is told: the answers, as the watcher prints them, and where to act on them. When the owner
+ * freed the answers from a chat session that went silent, it is told to look for that session's unfinished changes.
+ */
+function promptFor(ref: Ref, cwd: string, found: Found): string {
+  const freed = found.answers.some((a) => a.releasedAt != null);
   return [
     `${OWNER_NAME}'s answers from PR Board to ${refString(ref)}. Nobody picked them up, so the PR Board service on the Mac started this fresh session for them in ${cwd}, after claiming them on the board, which set the ask to "${SERVICE_WORKING_ASK}".`,
+    ...(freed ? [`A chat session claimed these answers earlier and then went silent, so ${OWNER_NAME} asked to start again. Before starting, look in the worktree for that session's unfinished changes (git status, git log, git stash list) and build on them or set them aside.`] : []),
     '',
-    described,
+    describe(found.record, found.answers),
     '',
     'Follow the pr-status skill under "Answers from the board", which says what a session started this way must do.',
     'End with pr-status set --state paused, complete or parked, never working: once this session ends, nobody is left to carry on.',
@@ -473,7 +478,7 @@ export async function main(argv: string[], deps: ServiceDeps): Promise<number> {
     const logPath = logPathFor(`${ref.owner}-${ref.repo}-${ref.n}`);
     if (dryRun) {
       planned++;
-      const prompt = promptFor(ref, cwd, describe(waiting.record, waiting.answers));
+      const prompt = promptFor(ref, cwd, waiting);
       say(name, `would claim and start: ${config.claude} --name "${sessionName(ref)}" -p <the prompt below> ${config.claudeArgs.join(' ')}\n  in ${cwd}\n  with GH_TOKEN from ${config.tokenFile}${config.claudeTokenFile ? ` and CLAUDE_CODE_OAUTH_TOKEN from ${config.claudeTokenFile}` : ''}\n  output to ${logPath}\n  prompt:\n${indent(prompt)}`);
       return;
     }
@@ -491,7 +496,7 @@ export async function main(argv: string[], deps: ServiceDeps): Promise<number> {
     const answerIds = claimed.answers.map((a) => a.id);
 
     // The claim may hold answers that came in since the list was read, so the prompt is written from what was claimed.
-    const prompt = promptFor(ref, cwd, describe(claimed.record, claimed.answers));
+    const prompt = promptFor(ref, cwd, claimed);
     const started = await launch(name, sessionName(ref), prompt, cwd, env, logPath, () => boardCall(deps.board, 'POST', '/api/unclaim', { answerIds }));
     // Counted as running from now, so its end is noticed even if that is before the next look.
     if (started) previous?.add(name);

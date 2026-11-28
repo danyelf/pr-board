@@ -2,7 +2,7 @@
 import type { BoardPage, PickupCard, ProposalCard } from '../shared/backlog-view.ts';
 import type { CardView } from '../shared/view.ts';
 import { drawBacklog, drawPickup, drawProposal, drawSessions, drawWaiting, initialProposalForm, type BacklogHandlers, type ProposalForm } from './backlog.ts';
-import { arrange, clock, drawCard, showChanged, showError, showSending, type CardHandlers } from './draw.ts';
+import { arrange, clock, drawCard, showChanged, showError, showSending, showStartingAgain, type CardHandlers } from './draw.ts';
 import { el } from './el.ts';
 import { afterRefusal, formProblem, initialForm, toAnswer, type FormState } from './form.ts';
 import { plan } from './merge.ts';
@@ -48,7 +48,44 @@ const handlers: CardHandlers = {
     newer.delete(key);
     if (c) replaceCard(c);
   },
+  startAgain: (key) => void startAgain(key),
 };
+
+async function startAgain(key: string): Promise<void> {
+  const c = drawn.get(key);
+  const node = nodes.get(key);
+  if (!c || !node || c.version === null || sending.has(key)) return;
+  showError(node, null);
+  sending.add(key);
+  showStartingAgain(node, true);
+  let res: Response;
+  try {
+    res = await fetch('/api/start-again', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ repo: c.repo, number: c.number, version: c.version }),
+    });
+  } catch {
+    sending.delete(key);
+    showStartingAgain(node, false);
+    showError(node, "Couldn't reach the board; try again.");
+    return;
+  }
+  sending.delete(key);
+  const body = (await res.json().catch(() => null)) as { card?: CardView | null; error?: string } | null;
+  if ((res.status === 200 || res.status === 409) && body?.card) {
+    remember(body.card);
+    // Whatever the owner had typed in the note is kept.
+    const fresh = replaceCard(body.card, afterRefusal(body.card, forms.get(key)?.note ?? ''));
+    if (res.status === 409) showError(fresh, body.error ?? 'The board refused to start again.');
+    layout();
+    void refresh();
+    return;
+  }
+  showStartingAgain(node, false);
+  showError(node, `The board didn't start again (${res.status}${body?.error ? `: ${body.error}` : ''}); try again.`);
+  if (res.status === 200 || res.status === 409) void refresh();
+}
 
 function touched(): Set<string> {
   const keys = new Set(sending);

@@ -77,6 +77,8 @@ export interface AnswerRow {
   gaveUpAt: string | null;
   /** When a session gave up on this answer, where its output is. */
   giveUpHint: string | null;
+  /** When the owner freed this answer from a silent session's claim, so a fresh session could start on it. */
+  releasedAt: string | null;
 }
 
 /** The fields of a record a new status works out; the rest come from the item and from the record's start and end. */
