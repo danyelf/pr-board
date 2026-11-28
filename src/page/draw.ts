@@ -1,8 +1,8 @@
 // Cards, gate strips and sections, drawn from the board's JSON. Every element comes from `el`, so text
 // from GitHub or from Claude is always shown as text.
 import { NOTE_MAX } from '../shared/names.ts';
-import { NEEDS_CHANGES_PLACEHOLDER, type CardView } from '../shared/view.ts';
-import { GATE_SHORT_NAMES, NEEDS_CHANGES } from '../shared/work.ts';
+import { NEEDS_CHANGES_PLACEHOLDER, OTHER_PLACEHOLDER, type CardView } from '../shared/view.ts';
+import { GATE_SHORT_NAMES, noteNeed } from '../shared/work.ts';
 import { el } from './el.ts';
 import { canAnswer, offersQuestions, type FormState } from './form.ts';
 
@@ -132,22 +132,23 @@ export function radioGroup(
 function form(doc: Document, c: CardView, s: FormState, h: CardHandlers): HTMLElement {
   const parts: HTMLElement[] = [];
   const offered = offersQuestions(c);
+  const note = el(doc, 'textarea', { rows: '1', maxlength: String(NOTE_MAX), 'aria-label': 'Note', 'data-role': 'note' }) as HTMLTextAreaElement;
+  note.value = s.note;
+  const showRequired = () => {
+    const need = offered ? noteNeed(s.approval, s.choices) : null;
+    note.required = need !== null;
+    note.setAttribute('placeholder', need === null ? c.noteLabel : { changes: NEEDS_CHANGES_PLACEHOLDER, other: OTHER_PLACEHOLDER }[need]);
+  };
   if (offered) {
     for (const q of c.questions) {
       parts.push(radioGroup(doc, `${c.key}-q${q.n}`, `${q.n}. ${q.text}`, q.choices, q.defaultChoice, s.choices[String(q.n)], (choice) => {
         s.choices[String(q.n)] = choice;
         s.touched = true;
+        showRequired();
         h.changed(c.key);
       }));
     }
   }
-  const note = el(doc, 'textarea', { rows: '1', maxlength: String(NOTE_MAX), 'aria-label': 'Note', 'data-role': 'note' }) as HTMLTextAreaElement;
-  note.value = s.note;
-  const showRequired = () => {
-    const needed = offered && c.approval !== null && s.approval === NEEDS_CHANGES;
-    note.required = needed;
-    note.setAttribute('placeholder', needed ? NEEDS_CHANGES_PLACEHOLDER : c.noteLabel);
-  };
   if (offered && c.approval) {
     parts.push(radioGroup(doc, `${c.key}-approval`, null, c.approval.choices, c.approval.defaultChoice, s.approval ?? undefined, (choice) => {
       s.approval = choice;

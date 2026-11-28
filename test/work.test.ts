@@ -29,6 +29,10 @@ describe('parseQuestion', () => {
   it('throws without a choice group', () => {
     expect(() => parseQuestion('Colour?', 1)).toThrow(Refused);
   });
+  it('refuses a question that offers the board\'s own "other: see note"', () => {
+    expect(() => parseQuestion('Colour? (**red** | other: see note)', 1)).toThrow(/board adds that choice/);
+    expect(() => parseQuestion('Colour? (red | **Other: see note**)', 1)).toThrow(/board adds that choice/);
+  });
 });
 
 describe('applySet: starting', () => {
@@ -162,7 +166,12 @@ describe('checkAnswer', () => {
   const ok = { version: 3, choices: {}, approval: null, note: '' };
   it('accepts a good answer', () => {
     expect(checkAnswer(asked, { ...ok, choices: { '1': 'green' }, approval: 'looks good, prep for merge' })).toBeNull();
-    expect(checkAnswer(asked, { ...ok, choices: { '1': 'file an issue' } })).toBeNull();
+    expect(checkAnswer(asked, { ...ok, choices: { '1': 'other: see note' }, note: 'take it to an issue' })).toBeNull();
+    expect(checkAnswer(asked, { ...ok, choices: { '1': 'other: see note' }, approval: 'looks good, prep for merge', note: 'blue' })).toBeNull();
+  });
+  it('refuses "other: see note" with no note, and "file an issue" now that it is gone', () => {
+    expect(checkAnswer(asked, { ...ok, choices: { '1': 'other: see note' }, note: ' ' })).toMatch(/say in the note/);
+    expect(checkAnswer(asked, { ...ok, choices: { '1': 'file an issue' } })).not.toBeNull();
   });
   it('refuses a stale version', () => {
     expect(checkAnswer(asked, { ...ok, version: 2 })).toMatch(/changed/i);

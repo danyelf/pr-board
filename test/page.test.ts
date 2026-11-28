@@ -32,7 +32,14 @@ class FakeElement {
     this.children.push(n);
     return n;
   }
-  addEventListener(): void {}
+  readonly listeners: Record<string, (() => void)[]> = {};
+  addEventListener(type: string, f: () => void): void {
+    (this.listeners[type] ??= []).push(f);
+  }
+  /** Runs the listeners for `type`, as the browser would on that event. */
+  dispatch(type: string): void {
+    for (const f of this.listeners[type] ?? []) f();
+  }
 }
 
 /** Every element under `e`, itself included. */
@@ -70,7 +77,7 @@ function card(over: Partial<CardView> = {}): CardView {
     ask: 'One thing', toTest: null, backReason: null,
     questions: [
       { n: 1, text: 'Pin colour?', choices: ['gold', 'grey'], defaultChoice: 'gold' },
-      { n: 2, text: 'Where?', choices: ['top', 'bottom', 'file an issue'], defaultChoice: 'bottom' },
+      { n: 2, text: 'Where?', choices: ['top', 'bottom', 'other: see note'], defaultChoice: 'bottom' },
     ],
     approval: null, noteLabel: 'Note', answerState: null, lastAnswer: null, gaveUpHint: null,
     links: { pr: 'https://github.com/o/r/pull/5', issue: null, preview: null, merge: null },
@@ -152,8 +159,8 @@ describe('the answer form', () => {
 
   it('turns the form into the answer the board takes', () => {
     const c = card({ approval: { choices: ['looks good, prep for merge', 'needs changes'], defaultChoice: 'looks good, prep for merge' } });
-    const s = { choices: { '1': 'grey', '2': 'file an issue' }, approval: 'needs changes', note: 'fix the check', touched: true };
-    expect(toAnswer(c, s)).toEqual({ version: 3, choices: { '1': 'grey', '2': 'file an issue' }, approval: 'needs changes', note: 'fix the check' });
+    const s = { choices: { '1': 'grey', '2': 'other: see note' }, approval: 'needs changes', note: 'fix the check', touched: true };
+    expect(toAnswer(c, s)).toEqual({ version: 3, choices: { '1': 'grey', '2': 'other: see note' }, approval: 'needs changes', note: 'fix the check' });
   });
 
   it('sends only the note once the questions have been answered', () => {
@@ -177,7 +184,7 @@ describe('the answer form', () => {
     const { doc } = fakeDoc();
     const node = drawCard(doc, c, s, { send: () => {}, changed: () => {}, reload: () => {} }, new Date('2026-11-20T12:00:00.000Z')) as unknown as FakeElement;
     const radios = walk(node).filter((e) => e.tag === 'input' && e.attrs.type === 'radio');
-    expect(radios.map((r) => r.attrs.value)).toEqual(['gold', 'grey', 'top', 'bottom', 'file an issue', 'approve, build it', 'needs changes']);
+    expect(radios.map((r) => r.attrs.value)).toEqual(['gold', 'grey', 'top', 'bottom', 'other: see note', 'approve, build it', 'needs changes']);
     expect(walk(node).filter((e) => e.attrs['data-role'] === 'gave-up-hint').map(textOf)).toEqual(['Its output is the newest o-r-5-*.log']);
   });
 
@@ -210,6 +217,28 @@ describe('the answer form', () => {
     expect(formProblem(c, { ...initialForm(c), approval: 'needs changes' })).toBe('Say what needs changing.');
     expect(formProblem(c, { ...initialForm(c), approval: 'needs changes', note: 'redo it' })).toBeNull();
     expect(formProblem(c, initialForm(c))).toBeNull();
+  });
+
+  it('asks for a note when a question is answered "other: see note", and marks the note box as needed', () => {
+    const c = card();
+    const s = { ...initialForm(c), choices: { '1': 'gold', '2': 'other: see note' } };
+    expect(formProblem(c, s)).toBe('You picked "other: see note"; say in the note what to do instead.');
+    expect(formProblem(c, { ...s, note: 'file it as an issue' })).toBeNull();
+
+    const { doc } = fakeDoc();
+    let changed = 0;
+    const fresh = initialForm(c);
+    const node = drawCard(doc, c, fresh, { send: () => {}, changed: () => { changed++; }, reload: () => {} }, new Date('2026-11-20T12:00:00.000Z')) as unknown as FakeElement;
+    const note = walk(node).find((e) => e.tag === 'textarea')! as unknown as { required: boolean; attrs: Record<string, string> };
+    expect(note.required).toBe(false);
+    expect(note.attrs.placeholder).toBe('Note');
+    const other = walk(node).find((e) => e.tag === 'input' && e.attrs.name === 'o/r#5-q2' && e.attrs.value === 'other: see note')! as unknown as { checked: boolean; dispatch(type: string): void };
+    other.checked = true;
+    other.dispatch('change');
+    expect(changed).toBe(1);
+    expect(fresh.choices['2']).toBe('other: see note');
+    expect(note.required).toBe(true);
+    expect(note.attrs.placeholder).toBe('What should happen instead?');
   });
 
   it('keeps the typed note after a refusal, but starts the choices afresh', () => {

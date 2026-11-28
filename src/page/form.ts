@@ -1,6 +1,6 @@
 // A card's answer form, as data: what it starts with, whether it can be sent, and the answer it sends.
 import type { CardView } from '../shared/view.ts';
-import { NEEDS_A_NOTE, NEEDS_CHANGES, type AnswerInput } from '../shared/work.ts';
+import { NEEDS_A_NOTE, noteNeed, type AnswerInput } from '../shared/work.ts';
 
 export interface FormState {
   /** The chosen answer for each question, keyed by the question's number. */
@@ -45,7 +45,8 @@ export function afterRefusal(fresh: CardView, typedNote: string): FormState {
 /** Why the form can't be sent as it stands, in words for the owner; null when it can. */
 export function formProblem(c: CardView, s: FormState): string | null {
   const offered = offersQuestions(c) && (c.questions.length > 0 || c.approval !== null);
-  if (offered && s.approval === NEEDS_CHANGES && s.note.trim() === '') return `${NEEDS_A_NOTE}.`;
+  const need = offered ? noteNeed(s.approval, s.choices) : null;
+  if (need !== null && s.note.trim() === '') return `${NEEDS_A_NOTE[need]}.`;
   if (!offered && s.note.trim() === '') return `Type a note to send.`;
   return null;
 }
