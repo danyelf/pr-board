@@ -61,7 +61,7 @@ export interface AnswerInput {
   choices: Record<string, string>;
   approval: string | null;
   note: string;
-  /** The owner asked for the PR to be rebased onto its base branch; only at prep complete, with no choices or approval. */
+  /** The owner asked for the PR to be rebased onto its base branch; only once prep is handed off, with no choices or approval. */
   rebase?: boolean;
 }
 

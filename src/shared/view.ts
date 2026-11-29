@@ -19,7 +19,7 @@ export interface GateBox {
   round: number | null;
 }
 
-/** The colour of a card's status: whose turn it is, or, once prep is complete, whether it can merge. */
+/** The colour of a card's status: whose turn it is, or, once prep is handed off, whether it can merge. */
 export type Tone = 'owner' | 'claude' | 'ready' | 'blocked' | 'nobody';
 
 /**
@@ -60,7 +60,7 @@ export interface CardView {
   backReason: string | null;
   questions: { n: number; text: string; choices: string[]; defaultChoice: string }[];
   approval: { choices: string[]; defaultChoice: string } | null;
-  /** The note box's placeholder. When Prep is complete there is nothing to approve, so a note there means it needs changes. */
+  /** The note box's placeholder. When Prep is handed off there is nothing to approve, so a note there means it needs changes. */
   noteLabel: string;
   answerState: AnswerState | null;
   lastAnswer: { at: string; note: string; choices: Record<string, string>; approval: string | null } | null;
@@ -72,7 +72,7 @@ export interface CardView {
    */
   stuck: { claimedAt: string; quietSince: string } | null;
   /**
-   * When prep is complete but the PR has fallen behind its base branch or conflicts with it, and no answer is on its
+   * When prep is handed off but the PR has fallen behind its base branch or conflicts with it, and no answer is on its
    * way: the base branch's name. The card then offers a button that asks a Mac session to rebase the PR.
    */
   rebase: { base: string } | null;

@@ -387,7 +387,7 @@ describe('claim, unclaim and giveUp', () => {
       expect(await findWork(db, PR)).toMatchObject({ state: 'paused', ask: GAVE_UP_ASK, turnSince: T3 });
     });
 
-    it('giving up restores complete when the work was complete', async () => {
+    it('giving up restores handed-off when the work was handed off', async () => {
       await setStatus(db, PR, input({ state: 'handed-off', questions: [] }), T0);
       const got0 = await addAnswer(db, PR, answer({ choices: {}, note: 'x' }), T1);
       await claim(db, PR, 'service', T2);
@@ -471,7 +471,7 @@ describe('startAgain', () => {
     expect((await unclaimedOlderThan(db, T4))[0]?.answers).toHaveLength(2);
   });
 
-  it('hands back as complete when the claim was made on a complete gate', async () => {
+  it('hands back as handed-off when the claim was made on a handed-off gate', async () => {
     await setStatus(db, PR, input({ state: 'handed-off', questions: [] }), T0);
     await addAnswer(db, PR, answer({ choices: {}, approval: 'approve, build it' }), T1);
     await claim(db, PR, 'session', T2);
@@ -502,7 +502,7 @@ describe('startAgain', () => {
 });
 
 describe('a rebase request', () => {
-  /** A PR with no design step taken to prep complete; returns the record's version. */
+  /** A PR with no design step taken through to prep handed off; returns the record's version. */
   async function prepped(): Promise<number> {
     await setStatus(db, PR, input({ noDesign: true, gate: 'implementation', state: 'handed-off', questions: [], toTest: 'open it' }), T0);
     await addAnswer(db, PR, answer({ choices: {}, approval: 'looks good, prep for merge' }), T0);
@@ -513,12 +513,12 @@ describe('a rebase request', () => {
   }
   const rebase = (version: number) => answer({ version, choices: {}, note: 'Rebase onto main', rebase: true });
 
-  it('is stored at prep complete and kept as a rebase request', async () => {
+  it('is stored once prep is handed off and kept as a rebase request', async () => {
     const stored = await addAnswer(db, PR, rebase(await prepped()), T1);
     expect(stored).toMatchObject({ rebase: true, note: 'Rebase onto main', choices: {}, approval: null });
   });
 
-  it('is refused before prep is complete', async () => {
+  it('is refused before prep is handed off', async () => {
     await setStatus(db, PR, input({ noDesign: true, gate: 'implementation', state: 'handed-off', questions: [], toTest: 'open it' }), T0);
     await expect(addAnswer(db, PR, rebase(1), T1)).rejects.toThrow('There is nothing to rebase here');
   });

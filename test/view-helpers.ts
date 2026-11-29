@@ -44,7 +44,7 @@ export function answer(over: Partial<AnswerRow> = {}): AnswerRow {
 
 const TORAHMAP = 'acme/torahmap';
 
-/** #626 Tools state: prep complete on the commit prep finished on, and GitHub says it can merge. */
+/** #626 Tools state: prep handed off on the commit prep finished on, and GitHub says it can merge. */
 export const toolsState = {
   record: record({
     id: 626, repo: TORAHMAP, pr: 626, gate: 'prep', state: 'handed-off', reached: 'prep', ask: 'Ready to merge',
@@ -64,7 +64,7 @@ export const pinnedVerses = {
   facts: facts({ repo: TORAHMAP, number: 573, title: 'Pinned verses' }),
 };
 
-/** #580 Search box: Design complete for the second time. */
+/** #580 Search box: Design handed off for the second time. */
 export const searchBox = {
   record: record({
     id: 580, repo: TORAHMAP, pr: null, issue: 580, gate: 'design', state: 'handed-off', reached: 'design', ask: 'Two mockups to pick from',

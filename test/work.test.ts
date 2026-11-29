@@ -96,7 +96,7 @@ describe('applySet: refusals', () => {
   it('paused with no questions', () => {
     expect(() => applySet(base, input({ state: 'paused' }), T1)).toThrow(Refused);
   });
-  it('complete at implementation with no how to test', () => {
+  it('handed-off at implementation with no how to test', () => {
     expect(() => applySet(base, input({ state: 'handed-off' }), T1)).toThrow(Refused);
   });
   it('parked with an empty ask', () => {
@@ -119,17 +119,17 @@ describe('applySet: refusals', () => {
 
 describe('applySet: rounds, prep, version, turn', () => {
   const base = record({ approved: { design: T0, implementation: T0 } });
-  it('complete adds a round; working adds none', () => {
+  it('handed-off adds a round; working adds none', () => {
     expect(applySet(base, input({ state: 'handed-off', toTest: 'open it' }), T1).rounds.implementation).toBe(1);
     expect(applySet(base, input({ state: 'working' }), T1).rounds.implementation).toBe(0);
   });
-  it('writing complete again at a gate already complete adds no round', () => {
-    const complete = record({ state: 'handed-off', toTest: 'open it', rounds: { design: 1, implementation: 1, prep: 0 } });
-    expect(applySet(complete, input({ state: 'handed-off', toTest: 'open it, then scroll' }), T1).rounds.implementation).toBe(1);
+  it('handing off again at a gate already handed off adds no round', () => {
+    const handedOff = record({ state: 'handed-off', toTest: 'open it', rounds: { design: 1, implementation: 1, prep: 0 } });
+    expect(applySet(handedOff, input({ state: 'handed-off', toTest: 'open it, then scroll' }), T1).rounds.implementation).toBe(1);
     const paused = record({ state: 'paused', rounds: { design: 1, implementation: 1, prep: 0 } });
     expect(applySet(paused, input({ state: 'handed-off', toTest: 'open it' }), T1).rounds.implementation).toBe(2);
   });
-  it('prep complete stores the head commit, and needs one', () => {
+  it('handing off prep stores the head commit, and needs one', () => {
     expect(applySet(base, input({ gate: 'prep', state: 'handed-off', headSha: 'abc1234' }), T1).prepSha).toBe('abc1234');
     expect(() => applySet(base, input({ gate: 'prep', state: 'handed-off' }), T1)).toThrow(Refused);
   });
@@ -180,7 +180,7 @@ describe('checkAnswer', () => {
     expect(checkAnswer(asked, { ...ok, choices: { '1': 'blue' } })).not.toBeNull();
     expect(checkAnswer(asked, { ...ok, choices: { '2': 'red' } })).not.toBeNull();
   });
-  it('refuses an approval unless the gate is complete, or at prep, or not one of the two choices', () => {
+  it('refuses an approval unless the gate is handed off, or at prep, or not one of the two choices', () => {
     expect(checkAnswer({ ...asked, state: 'working' }, { ...ok, approval: 'looks good, prep for merge' })).not.toBeNull();
     expect(checkAnswer({ ...asked, state: 'paused' }, { ...ok, approval: 'looks good, prep for merge' })).not.toBeNull();
     expect(checkAnswer({ ...asked, gate: 'prep' }, { ...ok, approval: 'needs changes', note: 'x' })).not.toBeNull();
@@ -194,7 +194,7 @@ describe('checkAnswer', () => {
     expect(checkAnswer(asked, { ...ok, note: 'x'.repeat(2001) })).not.toBeNull();
     expect(checkAnswer(asked, { ...ok, note: 'x'.repeat(2000) })).toBeNull();
   });
-  it('accepts a rebase request only at prep complete, and only with no choices or approval', () => {
+  it('accepts a rebase request only once prep is handed off, and only with no choices or approval', () => {
     const prepped = record({ gate: 'prep', state: 'handed-off', questions: [] });
     const rebase = { ...ok, note: 'Rebase onto main', rebase: true };
     expect(checkAnswer(prepped, rebase)).toBeNull();
