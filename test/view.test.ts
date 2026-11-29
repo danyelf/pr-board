@@ -54,7 +54,7 @@ describe('the cards sketched in the design', () => {
     expect(c.links.merge).toBeNull();
   });
 
-  it('#580 has Design complete, round 2', () => {
+  it('#580 has Design handed off, round 2', () => {
     const v = view([searchBox.record], [], [searchBox.facts]);
     const c = v.waiting[0]!;
     expect(c.kind).toBe('issue');
@@ -90,7 +90,7 @@ describe('the cards sketched in the design', () => {
 });
 
 describe('readyToMerge', () => {
-  const r = record({ gate: 'prep', state: 'complete', reached: 'prep', prepSha: 'head1', approved: { design: ago(9), implementation: ago(9) } });
+  const r = record({ gate: 'prep', state: 'handed-off', reached: 'prep', prepSha: 'head1', approved: { design: ago(9), implementation: ago(9) } });
   const reason = (over: Partial<Facts>, rec: WorkRecord = r) => {
     const res = readyToMerge(rec, facts(over));
     return res.ready ? 'ready' : res.reason;
@@ -139,7 +139,7 @@ describe('boxes', () => {
     expect(looks(c)).toEqual(['now', 'todo']);
   });
 
-  it('shows prep complete and not mergeable as blocked, with the reason', () => {
+  it('shows prep handed off and not mergeable as blocked, with the reason', () => {
     const r = { ...toolsState.record };
     const f = { ...toolsState.facts, mergeState: 'DIRTY' };
     const c = only([r], [], [f]);
@@ -150,20 +150,20 @@ describe('boxes', () => {
     expect(c.labels.add).not.toContain('ready to merge');
   });
 
-  it('shows prep complete in grey, not red, while GitHub is still checking', () => {
+  it('shows prep handed off in grey, not red, while GitHub is still checking', () => {
     const c = only([{ ...toolsState.record }], [], [{ ...toolsState.facts, checks: 'PENDING' }]);
     expect(c.tag).toBe("can't merge: checks running");
     expect(c.tone).toBe('nobody');
   });
 
   it('carries the owner\'s approval in the answer it shows as sent', () => {
-    const r = record({ gate: 'implementation', state: 'complete', toTest: 'try it', approved: { design: ago(900), implementation: ago(1) }, rounds: { design: 1, implementation: 1, prep: 0 } });
+    const r = record({ gate: 'implementation', state: 'handed-off', toTest: 'try it', approved: { design: ago(900), implementation: ago(1) }, rounds: { design: 1, implementation: 1, prep: 0 } });
     const c = only([r], [answer({ approval: 'looks good, prep for merge', at: ago(1) })], [facts()]);
     expect(c.lastAnswer?.approval).toBe('looks good, prep for merge');
   });
 
   it('shows the current gate approved once the owner approved it and Claude has not moved on', () => {
-    const r = record({ gate: 'implementation', state: 'complete', toTest: 'try it', approved: { design: ago(900), implementation: ago(1) }, rounds: { design: 1, implementation: 1, prep: 0 } });
+    const r = record({ gate: 'implementation', state: 'handed-off', toTest: 'try it', approved: { design: ago(900), implementation: ago(1) }, rounds: { design: 1, implementation: 1, prep: 0 } });
     const a = answer({ approval: 'looks good, prep for merge', at: ago(1) });
     const c = only([r], [a], [facts()]);
     expect(looks(c)).toEqual(['approved', 'approved', 'now']);
@@ -174,7 +174,7 @@ describe('boxes', () => {
   });
 
   it('gives the turn back to the owner once the answer to an approval is not picked up', () => {
-    const r = record({ gate: 'implementation', state: 'complete', toTest: 'try it', approved: { design: ago(900), implementation: ago(20) }, rounds: { design: 1, implementation: 1, prep: 0 } });
+    const r = record({ gate: 'implementation', state: 'handed-off', toTest: 'try it', approved: { design: ago(900), implementation: ago(20) }, rounds: { design: 1, implementation: 1, prep: 0 } });
     const c = only([r], [answer({ approval: 'looks good, prep for merge', at: ago(20) })], [facts()]);
     expect(c.answerState).toBe('not-picked-up');
     expect(looks(c)).toEqual(['approved', 'approved', 'now']);
@@ -184,12 +184,12 @@ describe('boxes', () => {
 
   it('marks the gate the work is at, and none when the owner approved it and has not answered', () => {
     expect(looks(only([layout.record], [], [layout.facts]))).toEqual(['now', 'on-hold', 'todo']);
-    const approved = record({ gate: 'implementation', state: 'complete', toTest: 'x', approved: { design: ago(900), implementation: ago(1) } });
+    const approved = record({ gate: 'implementation', state: 'handed-off', toTest: 'x', approved: { design: ago(900), implementation: ago(1) } });
     expect(looks(only([approved], [], [facts()]))).toEqual(['approved', 'approved', 'todo']);
   });
 
   it('shows the round only from 2', () => {
-    const one = only([record({ state: 'complete', toTest: 'x', rounds: { design: 1, implementation: 1, prep: 0 } })], [], [facts()]);
+    const one = only([record({ state: 'handed-off', toTest: 'x', rounds: { design: 1, implementation: 1, prep: 0 } })], [], [facts()]);
     expect(one.boxes[1]!.round).toBeNull();
     const working = only([record({ state: 'working', rounds: { design: 1, implementation: 1, prep: 0 } })], [], [facts()]);
     expect(working.boxes[1]!.round).toBe(2);
@@ -215,7 +215,7 @@ describe('the rebase button', () => {
   const r = { ...toolsState.record };
   const offer = (over: Partial<Facts>, answers: AnswerRow[] = []) => only([r], answers.map((a) => ({ ...a, workId: r.id, version: r.version })), [{ ...toolsState.facts, ...over }]).rebase;
 
-  it('is offered when prep is complete and the PR is behind its base branch or conflicts with it, naming the base', () => {
+  it('is offered when prep is handed off and the PR is behind its base branch or conflicts with it, naming the base', () => {
     expect(offer({ behindBase: true })).toEqual({ base: 'main' });
     expect(offer({ mergeState: 'BEHIND', baseRef: 'develop' })).toEqual({ base: 'develop' });
     expect(offer({ mergeState: 'DIRTY', baseRef: 'main' })).toEqual({ base: 'main' });
@@ -227,7 +227,7 @@ describe('the rebase button', () => {
     expect(offer({ headSha: 'something-newer', behindBase: true })).toBeNull();
   });
 
-  it('is not offered before prep is complete', () => {
+  it('is not offered before prep is handed off', () => {
     const working = { ...r, state: 'working' as const };
     expect(only([working], [], [{ ...toolsState.facts, behindBase: true }]).rebase).toBeNull();
   });
@@ -245,8 +245,8 @@ describe('tags', () => {
     expect(tag({ gate: 'design', reached: 'design', approved: {} })).toBe('working');
     expect(tag({ gate: 'prep', reached: 'prep', approved: { design: ago(9), implementation: ago(9) } })).toBe('working');
   });
-  it('asks for approval of a complete build', () => {
-    expect(tag({ state: 'complete', toTest: 'try it' })).toBe('approve build?');
+  it('asks for approval of a handed-off build', () => {
+    expect(tag({ state: 'handed-off', toTest: 'try it' })).toBe('approve build?');
   });
   it('says no status for an open PR with no record', () => {
     const v = view([], [], [facts({ number: 77 })]);
@@ -450,16 +450,16 @@ describe('sections', () => {
 
   it('orders Waiting oldest first', () => {
     const a = record({ id: 1, pr: 1, state: 'paused', questions: pinnedVerses.record.questions, turnSince: ago(60) });
-    const b = record({ id: 2, pr: 2, state: 'complete', toTest: 'x', turnSince: ago(600) });
+    const b = record({ id: 2, pr: 2, state: 'handed-off', toTest: 'x', turnSince: ago(600) });
     const c = record({ id: 3, pr: 3, state: 'paused', questions: pinnedVerses.record.questions, turnSince: ago(300) });
     const v = view([a, b, c], [], [1, 2, 3].map((n) => facts({ number: n })));
     expect(v.waiting.map((x) => x.number)).toEqual([2, 3, 1]);
   });
 
-  it('shows questions only while paused or complete', () => {
+  it('shows questions only while paused or handed off', () => {
     const qs = pinnedVerses.record.questions;
     expect(only([record({ state: 'working', questions: qs })], [], [facts()]).questions).toEqual([]);
-    expect(only([record({ state: 'complete', toTest: 'x', questions: qs })], [], [facts()]).questions.map((q) => q.text)).toEqual(qs.map((q) => q.text));
+    expect(only([record({ state: 'handed-off', toTest: 'x', questions: qs })], [], [facts()]).questions.map((q) => q.text)).toEqual(qs.map((q) => q.text));
   });
 });
 

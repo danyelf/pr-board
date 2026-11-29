@@ -87,7 +87,7 @@ describe('setStatus and findWork', () => {
 
   it('takes over and reopens the record of a replaced PR that was closed before the new status, keeping its approvals', async () => {
     const old = { repo: 'o/r', n: 7 };
-    await setStatus(db, old, input({ state: 'complete', questions: [] }), T0);
+    await setStatus(db, old, input({ state: 'handed-off', questions: [] }), T0);
     await addAnswer(db, old, answer({ choices: {}, approval: 'approve, build it' }), T0);
     const first = await findWork(db, old);
     await endWork(db, first!.id, 'closed', T1);
@@ -106,7 +106,7 @@ describe('setStatus and findWork', () => {
   });
 
   it('refuses a status written while the owner approves, so the approval is not wiped out', async () => {
-    await setStatus(db, PR, input({ state: 'complete', questions: [] }), T0);
+    await setStatus(db, PR, input({ state: 'handed-off', questions: [] }), T0);
     // The owner's approval lands after the status has read the record and before it writes.
     let approved = false;
     const racing: Db = {
@@ -119,7 +119,7 @@ describe('setStatus and findWork', () => {
         return db.batch(stmts);
       },
     };
-    await expect(setStatus(racing, PR, input({ state: 'complete', questions: [], ask: 'Corrected ask' }), T2)).rejects.toThrow('This work changed');
+    await expect(setStatus(racing, PR, input({ state: 'handed-off', questions: [], ask: 'Corrected ask' }), T2)).rejects.toThrow('This work changed');
     const r = await findWork(db, PR);
     expect(r).toMatchObject({ version: 1, ask: 'Which one?' });
     expect(r!.approved.design).toBe(T1);
@@ -164,14 +164,14 @@ describe('confirm', () => {
 
 describe('addAnswer', () => {
   it('stores choices, approval and note', async () => {
-    await setStatus(db, PR, input({ state: 'complete', questions: [] }), T0);
+    await setStatus(db, PR, input({ state: 'handed-off', questions: [] }), T0);
     const a = await addAnswer(db, PR, answer({ choices: {}, approval: 'approve, build it', note: 'nice' }), T1);
     expect(a).toMatchObject({ version: 1, at: T1, choices: {}, approval: 'approve, build it', note: 'nice', claimedAt: null, claimedBy: null, stateBefore: null, gaveUpAt: null });
     expect((await findWork(db, PR))?.approved).toEqual({ design: T1 });
   });
 
   it('does not approve a gate for "needs changes"', async () => {
-    await setStatus(db, PR, input({ state: 'complete', questions: [] }), T0);
+    await setStatus(db, PR, input({ state: 'handed-off', questions: [] }), T0);
     await addAnswer(db, PR, answer({ choices: {}, approval: 'needs changes', note: 'redo' }), T1);
     expect((await findWork(db, PR))?.approved).toEqual({});
   });
@@ -199,7 +199,7 @@ describe('addAnswer', () => {
   });
 
   it('refuses a second approval to one version, and does not move the approval time', async () => {
-    await setStatus(db, PR, input({ state: 'complete', questions: [] }), T0);
+    await setStatus(db, PR, input({ state: 'handed-off', questions: [] }), T0);
     await addAnswer(db, PR, answer({ choices: {}, approval: 'approve, build it' }), T1);
     await expect(addAnswer(db, PR, answer({ choices: {}, approval: 'approve, build it' }), T2)).rejects.toThrow(Refused);
     expect((await findWork(db, PR))?.approved).toEqual({ design: T1 });
@@ -387,12 +387,12 @@ describe('claim, unclaim and giveUp', () => {
       expect(await findWork(db, PR)).toMatchObject({ state: 'paused', ask: GAVE_UP_ASK, turnSince: T3 });
     });
 
-    it('giving up restores complete when the work was complete', async () => {
-      await setStatus(db, PR, input({ state: 'complete', questions: [] }), T0);
+    it('giving up restores handed-off when the work was handed off', async () => {
+      await setStatus(db, PR, input({ state: 'handed-off', questions: [] }), T0);
       const got0 = await addAnswer(db, PR, answer({ choices: {}, note: 'x' }), T1);
       await claim(db, PR, 'service', T2);
       await giveUp(db, [got0.id], 'h', T3);
-      expect(await findWork(db, PR)).toMatchObject({ state: 'complete', ask: GAVE_UP_ASK });
+      expect(await findWork(db, PR)).toMatchObject({ state: 'handed-off', ask: GAVE_UP_ASK });
     });
   });
 
@@ -471,12 +471,12 @@ describe('startAgain', () => {
     expect((await unclaimedOlderThan(db, T4))[0]?.answers).toHaveLength(2);
   });
 
-  it('hands back as complete when the claim was made on a complete gate', async () => {
-    await setStatus(db, PR, input({ state: 'complete', questions: [] }), T0);
+  it('hands back as handed-off when the claim was made on a handed-off gate', async () => {
+    await setStatus(db, PR, input({ state: 'handed-off', questions: [] }), T0);
     await addAnswer(db, PR, answer({ choices: {}, approval: 'approve, build it' }), T1);
     await claim(db, PR, 'session', T2);
     await startAgain(db, PR, 1, T3);
-    expect((await findWork(db, PR))?.state).toBe('complete');
+    expect((await findWork(db, PR))?.state).toBe('handed-off');
   });
 
   it('refuses once the session has written a new status, and leaves it alone', async () => {
@@ -502,24 +502,24 @@ describe('startAgain', () => {
 });
 
 describe('a rebase request', () => {
-  /** A PR with no design step taken to prep complete; returns the record's version. */
+  /** A PR with no design step taken through to prep handed off; returns the record's version. */
   async function prepped(): Promise<number> {
-    await setStatus(db, PR, input({ noDesign: true, gate: 'implementation', state: 'complete', questions: [], toTest: 'open it' }), T0);
+    await setStatus(db, PR, input({ noDesign: true, gate: 'implementation', state: 'handed-off', questions: [], toTest: 'open it' }), T0);
     await addAnswer(db, PR, answer({ choices: {}, approval: 'looks good, prep for merge' }), T0);
     await claim(db, PR, 'session', T0);
     await setStatus(db, PR, input({ gate: 'prep', state: 'working', questions: [] }), T0);
-    const { record } = await setStatus(db, PR, input({ gate: 'prep', state: 'complete', questions: [], headSha: 'abc' }), T0);
+    const { record } = await setStatus(db, PR, input({ gate: 'prep', state: 'handed-off', questions: [], headSha: 'abc' }), T0);
     return record.version;
   }
   const rebase = (version: number) => answer({ version, choices: {}, note: 'Rebase onto main', rebase: true });
 
-  it('is stored at prep complete and kept as a rebase request', async () => {
+  it('is stored once prep is handed off and kept as a rebase request', async () => {
     const stored = await addAnswer(db, PR, rebase(await prepped()), T1);
     expect(stored).toMatchObject({ rebase: true, note: 'Rebase onto main', choices: {}, approval: null });
   });
 
-  it('is refused before prep is complete', async () => {
-    await setStatus(db, PR, input({ noDesign: true, gate: 'implementation', state: 'complete', questions: [], toTest: 'open it' }), T0);
+  it('is refused before prep is handed off', async () => {
+    await setStatus(db, PR, input({ noDesign: true, gate: 'implementation', state: 'handed-off', questions: [], toTest: 'open it' }), T0);
     await expect(addAnswer(db, PR, rebase(1), T1)).rejects.toThrow('There is nothing to rebase here');
   });
 

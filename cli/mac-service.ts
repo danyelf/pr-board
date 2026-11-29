@@ -212,7 +212,7 @@ function promptFor(ref: Ref, cwd: string, found: Found): string {
     describe(found.record, found.answers),
     '',
     'Follow the pr-status skill under "Answers from the board", which says what a session started this way must do.',
-    'End with pr-status set --state paused, complete or parked, never working: once this session ends, nobody is left to carry on.',
+    'End with pr-status set --state paused, handed-off or parked, never working: once this session ends, nobody is left to carry on.',
   ].join('\n');
 }
 

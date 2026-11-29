@@ -63,6 +63,6 @@ export function pickupPrompt(repo: string, n: number, cwd: string, reason: strin
     '',
     `Start with design. Read the issue (gh issue view ${n} -R ${repo} --comments), and before anything else write: ${PR_STATUS} set ${ref} --gate design --state working --ask "Designing"`,
     `Then follow the pr-status skill and the brainstorming skill to work out the design. ${OWNER_NAME} can't answer in this session, so wherever you would ask, choose what you would recommend and put the choice as a question on the board.`,
-    `End with ${PR_STATUS} set ${ref} --gate design --state complete --ask "what to look at", or --state paused with your questions. Never end on working: once this session ends, nobody is left to carry on.`,
+    `End with ${PR_STATUS} set ${ref} --gate design --state handed-off --ask "what to look at", or --state paused with your questions. Never end on working: once this session ends, nobody is left to carry on.`,
   ].join('\n');
 }

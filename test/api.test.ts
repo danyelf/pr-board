@@ -122,13 +122,19 @@ describe('the API', () => {
       assert.deepEqual(h.askedFresh, [true]);
       assert.deepEqual(h.askedExtra, [[{ repo: 'o/r', n: 5 }]]);
     });
+    it('refuses the state\'s old name, "complete", and names the states it takes', async () => {
+      h.items = [facts({ number: 5 })];
+      const res = await call(h, 'claude', 'POST', '/api/status', { ...STATUS, state: 'complete', questions: [], toTest: 'click it' });
+      assert.equal(res.status, 400);
+      assert.match(await res.text(), /working, paused, handed-off, parked/);
+    });
     it('takes the head and the kind from GitHub, not from the client', async () => {
       h.items = [facts({ number: 5, headSha: 'abc123' })];
-      await call(h, 'claude', 'POST', '/api/status', { ...STATUS, state: 'complete', questions: [], toTest: 'click it' });
+      await call(h, 'claude', 'POST', '/api/status', { ...STATUS, state: 'handed-off', questions: [], toTest: 'click it' });
       const approve = await call(h, 'owner', 'POST', '/api/answer', { repo: 'o/r', number: 5, version: 1, choices: {}, approval: 'looks good, prep for merge', note: '' });
       assert.equal(approve.status, 200);
       const done = await call(h, 'claude', 'POST', '/api/status', {
-        ...STATUS, gate: 'prep', state: 'complete', questions: [], ask: 'Ready', noDesign: false, headSha: 'forged', isPr: false,
+        ...STATUS, gate: 'prep', state: 'handed-off', questions: [], ask: 'Ready', noDesign: false, headSha: 'forged', isPr: false,
       });
       assert.equal(done.status, 200);
       const record = await findWork(h.db, { repo: 'o/r', n: 5 });

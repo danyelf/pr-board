@@ -5,7 +5,7 @@ import { OTHER_SEE_NOTE, NOTE_MAX } from './names.ts';
 export const GATES = ['design', 'implementation', 'prep'] as const;
 export type Gate = (typeof GATES)[number];
 
-export const STATES = ['working', 'paused', 'complete', 'parked'] as const;
+export const STATES = ['working', 'paused', 'handed-off', 'parked'] as const;
 export type State = (typeof STATES)[number];
 
 export interface Question {
@@ -31,7 +31,7 @@ export interface WorkRecord {
   backReason: string | null;
   /** The time the owner approved each gate. Prep has no approval. */
   approved: Partial<Record<'design' | 'implementation', string>>;
-  /** How many times each gate has been handed to the owner as complete. */
+  /** How many times each gate has been handed off to the owner. */
   rounds: Record<Gate, number>;
   prepSha: string | null;
   version: number;
@@ -61,7 +61,7 @@ export interface AnswerInput {
   choices: Record<string, string>;
   approval: string | null;
   note: string;
-  /** The owner asked for the PR to be rebased onto its base branch; only at prep complete, with no choices or approval. */
+  /** The owner asked for the PR to be rebased onto its base branch; only once prep is handed off, with no choices or approval. */
   rebase?: boolean;
 }
 
@@ -137,7 +137,7 @@ export function itemKey(repo: string, n: number): string {
 }
 
 export function turnOf(state: State): 'owner' | 'claude' | 'nobody' {
-  if (state === 'paused' || state === 'complete') return 'owner';
+  if (state === 'paused' || state === 'handed-off') return 'owner';
   return state === 'working' ? 'claude' : 'nobody';
 }
 
@@ -183,11 +183,11 @@ export function applySet(
   const questions = input.questions.map((q, i) => parseQuestion(q, i + 1));
   if (input.state === 'paused' && questions.length === 0) throw new Refused('A paused status needs at least one question');
   if (input.state === 'parked' && input.ask.trim() === '') throw new Refused('A parked status needs an ask saying what it waits on');
-  if (input.state === 'complete' && input.gate === 'implementation' && !input.toTest?.trim()) {
-    throw new Refused('Implementation complete needs a how-to-test');
+  if (input.state === 'handed-off' && input.gate === 'implementation' && !input.toTest?.trim()) {
+    throw new Refused('Handing off Implementation needs a how-to-test');
   }
-  if (input.state === 'complete' && input.gate === 'prep' && !input.headSha) {
-    throw new Refused('Prep complete needs the PR\'s head commit, and none was found');
+  if (input.state === 'handed-off' && input.gate === 'prep' && !input.headSha) {
+    throw new Refused('Handing off Prep needs the PR\'s head commit, and none was found');
   }
 
   const hasDesign = prev ? prev.hasDesign || input.gate === 'design' : !input.noDesign;
@@ -207,9 +207,9 @@ export function applySet(
   }
 
   const rounds = { ...(prev?.rounds ?? { design: 0, implementation: 0, prep: 0 }) };
-  // Writing complete again at a gate that is already complete (to fix the ask, say) is not a new round.
-  const alreadyComplete = prev?.state === 'complete' && prev.gate === input.gate;
-  if (input.state === 'complete' && !alreadyComplete) rounds[input.gate] += 1;
+  // Handing off again at a gate that is already handed off (to fix the ask, say) is not a new round.
+  const alreadyHandedOff = prev?.state === 'handed-off' && prev.gate === input.gate;
+  if (input.state === 'handed-off' && !alreadyHandedOff) rounds[input.gate] += 1;
 
   const reached = prev && GATES.indexOf(prev.reached) > target ? prev.reached : input.gate;
   const turnChanged = !prev || turnOf(prev.state) !== turnOf(input.state);
@@ -225,7 +225,7 @@ export function applySet(
     backReason,
     approved,
     rounds,
-    prepSha: input.gate === 'prep' && input.state === 'complete' ? input.headSha : null,
+    prepSha: input.gate === 'prep' && input.state === 'handed-off' ? input.headSha : null,
     version: (prev?.version ?? 0) + 1,
     turnSince: turnChanged ? now : prev!.turnSince,
     writtenAt: now,
@@ -245,11 +245,11 @@ export function checkAnswer(r: WorkRecord, a: AnswerInput): string | null {
   }
   if (a.note.length > NOTE_MAX) return `The note is longer than ${NOTE_MAX} characters`;
   if (a.approval !== null) {
-    if (r.state !== 'complete' || r.gate === 'prep') return 'There is nothing to approve here';
+    if (r.state !== 'handed-off' || r.gate === 'prep') return 'There is nothing to approve here';
     if (!APPROVAL_CHOICES[r.gate].includes(a.approval)) return `"${a.approval}" isn't one of the choices for ${GATE_NAMES[r.gate]}`;
   }
   if (a.rebase) {
-    if (r.gate !== 'prep' || r.state !== 'complete') return 'There is nothing to rebase here';
+    if (r.gate !== 'prep' || r.state !== 'handed-off') return 'There is nothing to rebase here';
     if (a.approval !== null || Object.keys(a.choices).length > 0) return 'A rebase request carries no choices';
   }
   const need = noteNeed(a.approval, a.choices);

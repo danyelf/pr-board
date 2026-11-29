@@ -173,7 +173,7 @@ export function showStartingAgain(node: HTMLElement, busy: boolean): void {
 
 /**
  * Says the base branch has moved on since prep, with a button that asks a Mac session to rebase the PR. No confirm step:
- * at prep complete nothing is working on the PR, so a fresh session can't collide with one.
+ * once prep is handed off nothing is working on the PR, so a fresh session can't collide with one.
  */
 function rebaseLine(doc: Document, c: CardView, h: CardHandlers): HTMLElement | null {
   if (!c.rebase) return null;

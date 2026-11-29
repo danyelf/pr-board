@@ -329,7 +329,7 @@ export async function unclaimedAnswers(db: Db, refs: ItemRef[]): Promise<Found[]
 /**
  * For the Mac service. Records in the working state are left out, whether a claim set it or a session wrote it, so the
  * service never starts a second session beside one that is working. A note to such a record waits for that session's watcher.
- * A rebase request to the current status doesn't wait out the grace period: it comes at prep complete, where no chat
+ * A rebase request to the current status doesn't wait out the grace period: it comes once prep is handed off, where no chat
  * session is watching.
  */
 export async function unclaimedOlderThan(db: Db, before: string): Promise<Found[]> {
@@ -406,7 +406,7 @@ const CLEAR_CLAIM = 'claimed_at = NULL, claimed_by = NULL, claimed_at_version = 
 
 /** Handing answers back to the owner never writes "working" next to an ask that says the session is gone. */
 function handBackState(first: AnswerDbRow): State {
-  return first.state_before === 'paused' || first.state_before === 'complete' ? first.state_before : 'paused';
+  return first.state_before === 'paused' || first.state_before === 'handed-off' ? first.state_before : 'paused';
 }
 
 /** The session failed to start: the answers go back to waiting, and the record to what it was before the claim. */
