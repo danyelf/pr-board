@@ -19,14 +19,14 @@ Work moves through three gates, in order: **design**, **implementation**, **prep
 |---|---|---|
 | `working` | You are on it. | yours |
 | `paused` | You stopped to ask questions and can't go on without the answers. Needs at least one `--question`. | Danyel's |
-| `complete` | You have finished the gate's work. At design and implementation this asks Danyel to approve; at prep it means prep has run. | Danyel's |
+| `handed-off` | You have finished the gate's work and handed it to Danyel. At design and implementation this asks him to approve; at prep it means prep has run. | Danyel's |
 | `parked` | It waits on something outside you both. Needs an `--ask` saying what it waits on. | nobody's |
 
-What Danyel can answer to a complete gate:
+What Danyel can answer to a handed-off gate:
 
-- Design complete: **approve, build it** or needs changes.
-- Implementation complete: **looks good, prep for merge** or needs changes.
-- Prep complete: no approval. He merges on GitHub, or sends a note as "needs changes" for a last-minute problem.
+- Design handed off: **approve, build it** or needs changes.
+- Implementation handed off: **looks good, prep for merge** or needs changes.
+- Prep handed off: no approval. He merges on GitHub, or sends a note as "needs changes" for a last-minute problem.
 
 Only Danyel approves a gate, and only from the board. You never write an approval.
 
@@ -35,7 +35,7 @@ Only Danyel approves a gate, and only from the board. You never write an approva
 ```
 pr-status set <owner/repo#N | #N> \
   --gate design|implementation|prep \
-  --state working|paused|complete|parked \
+  --state working|paused|handed-off|parked \
   --ask "what you need from him, in one line" \
   --question "Colour of the button? (**red** | green)" \
   --to-test "what you tested and saw, what only he can judge, what you didn't check"
@@ -54,18 +54,18 @@ The rules the command enforces:
 - **Forward needs the earlier gate approved.** You can't move to implementation while design is unapproved, or to prep while implementation is unapproved. Nothing starts at prep, and prep needs a PR, not an issue.
 - **Back needs `--reason`.** Going back clears the approvals of that gate and every later one. The card shows the reason.
 - Every `--question` has choices with exactly one in bold as the default, like `(**leave** | change)`. Questions are replaced each time: repeat `--question` for every question still open. The board adds an "other: see note" choice to each of your questions itself; don't write it in (the command refuses it).
-- `--to-test` is required at implementation complete. It is the one-line summary of the testing you did yourself (see "Test it yourself first" below), in three parts: what you checked and how it came out, what only Danyel can judge (does it look right, does the wording read well, is it the behaviour he wanted), and what you didn't check and why. For example: "6 steps checked, all as expected (PR description, Tested). To judge: whether the new message reads well. Not checked: the deploy, since it would change the live site." It is never a list of steps for him to carry out.
+- `--to-test` is required when you hand off implementation. It is the one-line summary of the testing you did yourself (see "Test it yourself first" below), in three parts: what you checked and how it came out, what only Danyel can judge (does it look right, does the wording read well, is it the behaviour he wanted), and what you didn't check and why. For example: "6 steps checked, all as expected (PR description, Tested). To judge: whether the new message reads well. Not checked: the deploy, since it would change the live site." It is never a list of steps for him to carry out.
 - Each of `--ask`, `--to-test`, `--question` and `--reason` is one line. Write several items as `1) … 2) … 3) …` on one line.
-- When a PR's status hands it to Danyel (paused or complete), the command also asks him to review it on GitHub, so GitHub notifies him.
+- When a PR's status hands it to Danyel (paused or handed-off), the command also asks him to review it on GitHub, so GitHub notifies him.
 
 ## When to write each status
 
 - **Starting to brainstorm or design** a piece of work: `--gate design --state working`. Do this when the design work begins, before the PR exists if need be (write it on the issue). The brainstorming skill doesn't say this, so this rule is the one to follow.
 - **Starting work with no design step** (a small fix, or a change Danyel will judge from the built thing): the first status is `--gate implementation --state working --no-design`.
-- **Design ready for him**: `--gate design --state complete`, with an `--ask` saying what to look at.
+- **Design ready for him**: `--gate design --state handed-off`, with an `--ask` saying what to look at.
 - **After "approve, build it"**: `--gate implementation --state working`.
-- **Built and ready for his look**: test it yourself first (see "Test it yourself first" below), then `--gate implementation --state complete --to-test "…"`.
-- **After "looks good, prep for merge"**: run prep for merge (the `prep-for-merge` skill). It starts with `--gate prep --state working`, and ends with `--state complete` (the board then checks for itself whether GitHub would let the PR merge, and shows it green or red), or with `--state paused` and questions when a decision is Danyel's.
+- **Built and ready for his look**: test it yourself first (see "Test it yourself first" below), then `--gate implementation --state handed-off --to-test "…"`.
+- **After "looks good, prep for merge"**: run prep for merge (the `prep-for-merge` skill). It starts with `--gate prep --state working`, and ends with `--state handed-off` (the board then checks for itself whether GitHub would let the PR merge, and shows it green or red), or with `--state paused` and questions when a decision is Danyel's.
 - **You need a decision to go on**: `--state paused` with the questions, in whatever gate you are in.
 - **Stuck on something outside you both**: `--state parked --ask "what it waits on"`.
 - **A new PR in place of an old one**: the first status on the new PR carries `--replaces <old PR>`.
@@ -81,7 +81,7 @@ pr-status ok <owner/repo#N>
 
 ## Test it yourself first
 
-Before implementation complete, test the change yourself, the way Danyel would if he had to. Don't hand him steps to carry out; hand him what you saw.
+Before you hand off implementation, test the change yourself, the way Danyel would if he had to. Don't hand him steps to carry out; hand him what you saw.
 
 - Run the change as a person would, not only the automated tests: start it, drive it, look at the result. Take screenshots of anything on a page.
 - Stay within what nobody else would see: local servers, scratch databases, made-up inputs, headless browsers, and reading (not writing) GitHub and the board. Where you can, create test data through the program's own interface rather than writing to its database directly, so the test goes the way real use does.
@@ -99,7 +99,7 @@ Every failure to reach the board, or to be accepted by it, prints a line startin
 
 ## Answers from the board
 
-Danyel answers on the board. An answer can hold a choice for each of your questions, an approval when a gate was complete, and a note. **A note can come at any time**, also while you are working, with no choices at all: it is feedback mid-work, and it reaches you the same way an answer does. An approval can carry a note too, meaning "yes, and also do this".
+Danyel answers on the board. An answer can hold a choice for each of your questions, an approval when a gate was handed off, and a note. **A note can come at any time**, also while you are working, with no choices at all: it is feedback mid-work, and it reaches you the same way an answer does. An approval can carry a note too, meaning "yes, and also do this".
 
 **Keep one watcher running** in the background for all the items you have written a status for in this session, with the Bash tool's background option:
 
@@ -136,7 +136,7 @@ When you are done, write a new status with what is left.
 
 Write the new status as soon as you have acted.
 
-**A session can also start with the answers in its first message.** When an item is not in the working state and no session claims its answer within a few minutes, the PR Board service on the Mac claims it, starts a fresh session (`claude -p`) in the item's worktree with the answers in the prompt, printed the way the watcher prints them, and sets the ask to "A Mac session is working on your answers". That session has no chat memory: read the PR or issue and its record (`show`) first, check the branch is up to date (the worktree may be new, so install dependencies before running tests), then act on the answers as above. Don't start the watcher in such a session; it ends when you finish, and the service starts a new one for the next answers. End with `--state paused`, `complete` or `parked`, even to say you couldn't act; never end on `working`, since nobody is left to carry on. If the session ends without writing a new status, the service marks the answer as given up and hands the item back to Danyel as "A Mac session gave up on your answers".
+**A session can also start with the answers in its first message.** When an item is not in the working state and no session claims its answer within a few minutes, the PR Board service on the Mac claims it, starts a fresh session (`claude -p`) in the item's worktree with the answers in the prompt, printed the way the watcher prints them, and sets the ask to "A Mac session is working on your answers". That session has no chat memory: read the PR or issue and its record (`show`) first, check the branch is up to date (the worktree may be new, so install dependencies before running tests), then act on the answers as above. Don't start the watcher in such a session; it ends when you finish, and the service starts a new one for the next answers. End with `--state paused`, `handed-off` or `parked`, even to say you couldn't act; never end on `working`, since nobody is left to carry on. If the session ends without writing a new status, the service marks the answer as given up and hands the item back to Danyel as "A Mac session gave up on your answers".
 
 ## Sessions the Mac service starts for the backlog
 
@@ -144,6 +144,6 @@ Danyel can press **Find some more** on a repo's line in the Backlog section of t
 
 - **Reading the backlog.** Read the repo's open issues and recent merged PRs, leaving out the ones the prompt lists and any with the `in-progress` label. Choose up to 5 to pick up and any to close, each with a one-line reason, and write them in one command, then stop: `pr-status propose <owner/repo> --item "#25 | pick up | why this one" --item "#11 | close | done by #20"` (the choices are pick up, later and close; with no `--item` it says nothing is worth doing). Only read: no commits, labels, comments or closes. The board shows the list to Danyel as a card, and the service itself carries out his answers.
 - **Acting on a note to a proposal.** The choices are already carried out. Do what the note asks: `pr-status pick-up <owner/repo#N>` to pick up another issue, `gh issue close` to close one. Start no work on any issue. End with `pr-status proposal-done <owner/repo>`, or with `--problem "what you couldn't do"` added, which shows that line to Danyel.
-- **Starting a picked-up issue.** Write `pr-status set <ref> --gate design --state working` first, then design as usual, and end with design complete or paused with questions, never working.
+- **Starting a picked-up issue.** Write `pr-status set <ref> --gate design --state working` first, then design as usual, and end with design handed off or paused with questions, never working.
 
 A session that ends without its command (`propose`, `proposal-done`, or a first `set`) is handed back to Danyel on the board with where its output is.

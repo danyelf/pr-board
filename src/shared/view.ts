@@ -205,8 +205,8 @@ function boxesOf(r: WorkRecord, answerState: AnswerState | null): GateBox[] {
     if (at < current) return box(gate, 'approved');
     if (at === current) {
       if (approvedHere) return box(gate, 'approved');
-      // A gate that isn't complete is in its next round.
-      return box(gate, 'now', r.rounds[gate] + (r.state === 'complete' ? 0 : 1));
+      // A gate that isn't handed off is in its next round.
+      return box(gate, 'now', r.rounds[gate] + (r.state === 'handed-off' ? 0 : 1));
     }
     // Once the owner has approved the current gate and answered, the work is at the next one.
     if (approvedHere && answerState !== null && gates[i - 1] === r.gate) return box(gate, 'now');
@@ -222,7 +222,7 @@ function tagOf(r: WorkRecord, ready: ReturnType<typeof readyToMerge> | null, ans
     case 'parked': return 'parked';
     // A give-up from working hands the record back paused with no questions.
     case 'paused': return r.questions.length > 0 ? plural(r.questions.length, 'question') : 'paused';
-    case 'complete':
+    case 'handed-off':
       if (r.gate !== 'prep') return APPROVE_TAG[r.gate];
       return ready?.ready ? 'ready to merge' : `can't merge: ${ready?.reason ?? 'no PR'}`;
   }
@@ -259,7 +259,7 @@ function recordCard(r: WorkRecord, answers: AnswerRow[], factsOf: (n: number | n
   const issueNumber = r.issue ?? pr?.linkedIssue ?? null;
   const issue = r.issue !== null && r.pr === null ? main : factsOf(issueNumber);
 
-  const prepDone = r.gate === 'prep' && r.state === 'complete';
+  const prepDone = r.gate === 'prep' && r.state === 'handed-off';
   const ready = prepDone ? readyToMerge(r, pr) : null;
   const activity = newest([main?.lastActivityAt, r.writtenAt, r.confirmedAt].filter((t): t is string => t != null));
   const found = answerStateOf(r, answers, activity, now);
@@ -270,7 +270,7 @@ function recordCard(r: WorkRecord, answers: AnswerRow[], factsOf: (n: number | n
   // Once answered, the card is with Claude until the answer comes back to the owner, whatever the record's state says.
   const shownTurn = silent ? 'owner' : answerState === null ? turn : BACK_WITH_OWNER.has(answerState) ? 'owner' : 'claude';
   const gate = r.gate;
-  const approvalGate = gate !== 'prep' && r.state === 'complete' && r.approved[gate] === undefined ? gate : null;
+  const approvalGate = gate !== 'prep' && r.state === 'handed-off' && r.approved[gate] === undefined ? gate : null;
   const url = main?.url ?? (kind === 'pr' ? `https://github.com/${r.repo}/pull/${number}` : issueUrl(r.repo, number));
 
   const card: CardView = {
@@ -293,7 +293,7 @@ function recordCard(r: WorkRecord, answers: AnswerRow[], factsOf: (n: number | n
     // The reason for the last move back matters only while a later gate is on hold.
     backReason: GATES.indexOf(r.gate) < GATES.indexOf(r.reached) ? r.backReason : null,
     // Every one of Claude's questions also offers "other: see note", last; an approval never does.
-    questions: r.state === 'paused' || r.state === 'complete'
+    questions: r.state === 'paused' || r.state === 'handed-off'
       ? r.questions.map((q) => ({ ...q, choices: [...q.choices.filter((c) => c !== OTHER_SEE_NOTE), OTHER_SEE_NOTE] }))
       : [],
     approval: approvalGate !== null ? { choices: [...APPROVAL_CHOICES[approvalGate]], defaultChoice: APPROVAL_CHOICES[approvalGate][0] } : null,

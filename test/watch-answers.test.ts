@@ -10,7 +10,7 @@ const MAX_BACKOFF = 300_000;
 
 function record(over: Partial<WorkRecord> = {}): WorkRecord {
   return {
-    id: 1, repo: 'acme/x', issue: null, pr: 5, hasDesign: true, gate: 'implementation', state: 'complete', reached: 'implementation',
+    id: 1, repo: 'acme/x', issue: null, pr: 5, hasDesign: true, gate: 'implementation', state: 'handed-off', reached: 'implementation',
     ask: 'Look it over', questions: [{ n: 1, text: 'Colour?', choices: ['leave', 'change'], defaultChoice: 'leave' }], toTest: 'open it',
     backReason: null, approved: {}, rounds: { design: 1, implementation: 1, prep: 0 }, prepSha: null, version: 3,
     turnSince: '2026-11-08T10:00:00Z', writtenAt: '2026-11-08T10:00:00Z', confirmedAt: null, startedAt: '2026-11-01T00:00:00Z', endedAt: null, endedHow: null,
@@ -21,7 +21,7 @@ function record(over: Partial<WorkRecord> = {}): WorkRecord {
 function answer(over: Partial<AnswerRow> = {}): AnswerRow {
   return {
     id: 10, workId: 1, version: 3, at: '2026-11-08T10:05:00Z', choices: { '1': 'change' }, approval: 'looks good, prep for merge', note: 'tint is strong\nbut fine',
-    claimedAt: null, claimedBy: null, stateBefore: 'complete', gaveUpAt: null, giveUpHint: null, releasedAt: null, rebase: false, ...over,
+    claimedAt: null, claimedBy: null, stateBefore: 'handed-off', gaveUpAt: null, giveUpHint: null, releasedAt: null, rebase: false, ...over,
   };
 }
 

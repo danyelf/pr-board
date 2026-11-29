@@ -90,7 +90,7 @@ describe('the cards sketched in the design', () => {
 });
 
 describe('readyToMerge', () => {
-  const r = record({ gate: 'prep', state: 'complete', reached: 'prep', prepSha: 'head1', approved: { design: ago(9), implementation: ago(9) } });
+  const r = record({ gate: 'prep', state: 'handed-off', reached: 'prep', prepSha: 'head1', approved: { design: ago(9), implementation: ago(9) } });
   const reason = (over: Partial<Facts>, rec: WorkRecord = r) => {
     const res = readyToMerge(rec, facts(over));
     return res.ready ? 'ready' : res.reason;
@@ -157,13 +157,13 @@ describe('boxes', () => {
   });
 
   it('carries the owner\'s approval in the answer it shows as sent', () => {
-    const r = record({ gate: 'implementation', state: 'complete', toTest: 'try it', approved: { design: ago(900), implementation: ago(1) }, rounds: { design: 1, implementation: 1, prep: 0 } });
+    const r = record({ gate: 'implementation', state: 'handed-off', toTest: 'try it', approved: { design: ago(900), implementation: ago(1) }, rounds: { design: 1, implementation: 1, prep: 0 } });
     const c = only([r], [answer({ approval: 'looks good, prep for merge', at: ago(1) })], [facts()]);
     expect(c.lastAnswer?.approval).toBe('looks good, prep for merge');
   });
 
   it('shows the current gate approved once the owner approved it and Claude has not moved on', () => {
-    const r = record({ gate: 'implementation', state: 'complete', toTest: 'try it', approved: { design: ago(900), implementation: ago(1) }, rounds: { design: 1, implementation: 1, prep: 0 } });
+    const r = record({ gate: 'implementation', state: 'handed-off', toTest: 'try it', approved: { design: ago(900), implementation: ago(1) }, rounds: { design: 1, implementation: 1, prep: 0 } });
     const a = answer({ approval: 'looks good, prep for merge', at: ago(1) });
     const c = only([r], [a], [facts()]);
     expect(looks(c)).toEqual(['approved', 'approved', 'now']);
@@ -174,7 +174,7 @@ describe('boxes', () => {
   });
 
   it('gives the turn back to the owner once the answer to an approval is not picked up', () => {
-    const r = record({ gate: 'implementation', state: 'complete', toTest: 'try it', approved: { design: ago(900), implementation: ago(20) }, rounds: { design: 1, implementation: 1, prep: 0 } });
+    const r = record({ gate: 'implementation', state: 'handed-off', toTest: 'try it', approved: { design: ago(900), implementation: ago(20) }, rounds: { design: 1, implementation: 1, prep: 0 } });
     const c = only([r], [answer({ approval: 'looks good, prep for merge', at: ago(20) })], [facts()]);
     expect(c.answerState).toBe('not-picked-up');
     expect(looks(c)).toEqual(['approved', 'approved', 'now']);
@@ -184,12 +184,12 @@ describe('boxes', () => {
 
   it('marks the gate the work is at, and none when the owner approved it and has not answered', () => {
     expect(looks(only([layout.record], [], [layout.facts]))).toEqual(['now', 'on-hold', 'todo']);
-    const approved = record({ gate: 'implementation', state: 'complete', toTest: 'x', approved: { design: ago(900), implementation: ago(1) } });
+    const approved = record({ gate: 'implementation', state: 'handed-off', toTest: 'x', approved: { design: ago(900), implementation: ago(1) } });
     expect(looks(only([approved], [], [facts()]))).toEqual(['approved', 'approved', 'todo']);
   });
 
   it('shows the round only from 2', () => {
-    const one = only([record({ state: 'complete', toTest: 'x', rounds: { design: 1, implementation: 1, prep: 0 } })], [], [facts()]);
+    const one = only([record({ state: 'handed-off', toTest: 'x', rounds: { design: 1, implementation: 1, prep: 0 } })], [], [facts()]);
     expect(one.boxes[1]!.round).toBeNull();
     const working = only([record({ state: 'working', rounds: { design: 1, implementation: 1, prep: 0 } })], [], [facts()]);
     expect(working.boxes[1]!.round).toBe(2);
@@ -246,7 +246,7 @@ describe('tags', () => {
     expect(tag({ gate: 'prep', reached: 'prep', approved: { design: ago(9), implementation: ago(9) } })).toBe('working');
   });
   it('asks for approval of a complete build', () => {
-    expect(tag({ state: 'complete', toTest: 'try it' })).toBe('approve build?');
+    expect(tag({ state: 'handed-off', toTest: 'try it' })).toBe('approve build?');
   });
   it('says no status for an open PR with no record', () => {
     const v = view([], [], [facts({ number: 77 })]);
@@ -450,7 +450,7 @@ describe('sections', () => {
 
   it('orders Waiting oldest first', () => {
     const a = record({ id: 1, pr: 1, state: 'paused', questions: pinnedVerses.record.questions, turnSince: ago(60) });
-    const b = record({ id: 2, pr: 2, state: 'complete', toTest: 'x', turnSince: ago(600) });
+    const b = record({ id: 2, pr: 2, state: 'handed-off', toTest: 'x', turnSince: ago(600) });
     const c = record({ id: 3, pr: 3, state: 'paused', questions: pinnedVerses.record.questions, turnSince: ago(300) });
     const v = view([a, b, c], [], [1, 2, 3].map((n) => facts({ number: n })));
     expect(v.waiting.map((x) => x.number)).toEqual([2, 3, 1]);
@@ -459,7 +459,7 @@ describe('sections', () => {
   it('shows questions only while paused or complete', () => {
     const qs = pinnedVerses.record.questions;
     expect(only([record({ state: 'working', questions: qs })], [], [facts()]).questions).toEqual([]);
-    expect(only([record({ state: 'complete', toTest: 'x', questions: qs })], [], [facts()]).questions.map((q) => q.text)).toEqual(qs.map((q) => q.text));
+    expect(only([record({ state: 'handed-off', toTest: 'x', questions: qs })], [], [facts()]).questions.map((q) => q.text)).toEqual(qs.map((q) => q.text));
   });
 });
 

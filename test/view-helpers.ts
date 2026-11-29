@@ -47,7 +47,7 @@ const TORAHMAP = 'acme/torahmap';
 /** #626 Tools state: prep complete on the commit prep finished on, and GitHub says it can merge. */
 export const toolsState = {
   record: record({
-    id: 626, repo: TORAHMAP, pr: 626, gate: 'prep', state: 'complete', reached: 'prep', ask: 'Ready to merge',
+    id: 626, repo: TORAHMAP, pr: 626, gate: 'prep', state: 'handed-off', reached: 'prep', ask: 'Ready to merge',
     approved: { design: ago(3000), implementation: ago(1000) }, rounds: { design: 1, implementation: 1, prep: 1 },
     prepSha: 'abc626', turnSince: ago(180), startedAt: ago(5000),
   }),
@@ -67,7 +67,7 @@ export const pinnedVerses = {
 /** #580 Search box: Design complete for the second time. */
 export const searchBox = {
   record: record({
-    id: 580, repo: TORAHMAP, pr: null, issue: 580, gate: 'design', state: 'complete', reached: 'design', ask: 'Two mockups to pick from',
+    id: 580, repo: TORAHMAP, pr: null, issue: 580, gate: 'design', state: 'handed-off', reached: 'design', ask: 'Two mockups to pick from',
     approved: {}, rounds: { design: 2, implementation: 0, prep: 0 }, turnSince: ago(1440), startedAt: ago(3000),
   }),
   facts: facts({ repo: TORAHMAP, number: 580, kind: 'issue', title: 'Search box' }),

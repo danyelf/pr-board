@@ -406,7 +406,7 @@ const CLEAR_CLAIM = 'claimed_at = NULL, claimed_by = NULL, claimed_at_version = 
 
 /** Handing answers back to the owner never writes "working" next to an ask that says the session is gone. */
 function handBackState(first: AnswerDbRow): State {
-  return first.state_before === 'paused' || first.state_before === 'complete' ? first.state_before : 'paused';
+  return first.state_before === 'paused' || first.state_before === 'handed-off' ? first.state_before : 'paused';
 }
 
 /** The session failed to start: the answers go back to waiting, and the record to what it was before the claim. */

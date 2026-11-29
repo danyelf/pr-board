@@ -13,7 +13,7 @@ DELETE FROM work;
 
 -- #626 Tools state: prep complete, both earlier gates approved.
 INSERT INTO work (id, repo, issue, pr, has_design, gate, state, reached, ask, questions, to_test, back_reason, approved, rounds, prep_sha, version, turn_since, written_at, confirmed_at, started_at)
-VALUES (626, 'acme/torahmap', NULL, 626, 1, 'prep', 'complete', 'prep', 'Ready to merge', '[]', NULL, NULL,
+VALUES (626, 'acme/torahmap', NULL, 626, 1, 'prep', 'handed-off', 'prep', 'Ready to merge', '[]', NULL, NULL,
   '{"design":"2026-11-15T10:00:00.000Z","implementation":"2026-11-19T10:00:00.000Z"}', '{"design":1,"implementation":1,"prep":1}', 'abc626', 7,
   strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-180 minutes'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-180 minutes'), NULL,
   strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-5000 minutes'));
@@ -28,7 +28,7 @@ VALUES (573, 'acme/torahmap', NULL, 573, 1, 'implementation', 'paused', 'impleme
 
 -- #580 Search box: an issue with Design complete for the second time.
 INSERT INTO work (id, repo, issue, pr, has_design, gate, state, reached, ask, questions, to_test, back_reason, approved, rounds, prep_sha, version, turn_since, written_at, confirmed_at, started_at)
-VALUES (580, 'acme/torahmap', 580, NULL, 1, 'design', 'complete', 'design', 'Two mockups to pick from', '[]', NULL, NULL,
+VALUES (580, 'acme/torahmap', 580, NULL, 1, 'design', 'handed-off', 'design', 'Two mockups to pick from', '[]', NULL, NULL,
   '{}', '{"design":2,"implementation":0,"prep":0}', NULL, 4,
   strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1440 minutes'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1440 minutes'), NULL,
   strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-3000 minutes'));

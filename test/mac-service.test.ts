@@ -106,7 +106,7 @@ class Board {
   newStatus(ref: string): void {
     const r = this.of(ref);
     r.version++;
-    r.state = 'complete';
+    r.state = 'handed-off';
     r.ask = 'next look';
   }
 
@@ -523,7 +523,7 @@ describe('mac-service', () => {
     expect(prompt).toContain('1. Colour? → change');
     expect(prompt).toContain('Note: and the border');
     expect(prompt).toContain('Follow the pr-status skill under "Answers from the board"');
-    expect(prompt).toContain('--state paused, complete or parked, never working');
+    expect(prompt).toContain('--state paused, handed-off or parked, never working');
     expect(prompt).not.toContain('👀');
     expect(prompt).not.toContain('went silent');
     expect(r.out).toContain('acme/x#5: started a session (process 4001)');
@@ -558,7 +558,7 @@ describe('mac-service', () => {
     expect(prompt).toContain('Rebase request:');
     expect(prompt).toContain('Sam pressed "Rebase on the Mac"');
     expect(prompt).toContain('git push --force-with-lease');
-    expect(prompt).toContain('pr-status set --gate prep --state complete');
+    expect(prompt).toContain('pr-status set --gate prep --state handed-off');
   });
 
   it('claims only after the worktree and the prompt are ready', async () => {
@@ -1032,7 +1032,7 @@ describe('mac-service', () => {
       });
       expect(w.board.posts('/api/gave-up')).toHaveLength(0);
       expect(w.board.answer(id).gaveUpAt).toBeNull();
-      expect(w.board.of('acme/x#5')).toMatchObject({ state: 'complete', ask: 'next look' });
+      expect(w.board.of('acme/x#5')).toMatchObject({ state: 'handed-off', ask: 'next look' });
       expect(r.out).toContain('acme/x#5: the session ended after a new status was written, or the item closed; nothing to do.');
       expect(w.started).toHaveLength(1);
     });

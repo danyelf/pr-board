@@ -10,7 +10,7 @@ const REBASE_STEPS = [
   '3) Install dependencies if the worktree needs them, then typecheck and run the tests. If they fail, push nothing and end paused with a question saying what failed.',
   '4) Push with git push --force-with-lease.',
   '5) After resolving conflicts, post a short PR comment listing the files whose conflicts you resolved and how. After a clean rebase, no comment and no new review.',
-  '6) End with pr-status set --gate prep --state complete, so the board takes the new head commit and checks the PR again. The --ask says what happened, such as "Rebased onto main, no conflicts; tests pass", or names the files whose conflicts it resolved.',
+  '6) End with pr-status set --gate prep --state handed-off, so the board takes the new head commit and checks the PR again. The --ask says what happened, such as "Rebased onto main, no conflicts; tests pass", or names the files whose conflicts it resolved.',
 ];
 
 /** The item, each question with the choice made, the approval if any, and the note, indented. */

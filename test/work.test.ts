@@ -97,7 +97,7 @@ describe('applySet: refusals', () => {
     expect(() => applySet(base, input({ state: 'paused' }), T1)).toThrow(Refused);
   });
   it('complete at implementation with no how to test', () => {
-    expect(() => applySet(base, input({ state: 'complete' }), T1)).toThrow(Refused);
+    expect(() => applySet(base, input({ state: 'handed-off' }), T1)).toThrow(Refused);
   });
   it('parked with an empty ask', () => {
     expect(() => applySet(base, input({ state: 'parked', ask: '  ' }), T1)).toThrow(Refused);
@@ -108,7 +108,7 @@ describe('applySet: refusals', () => {
   it('a line break anywhere', () => {
     expect(() => applySet(base, input({ ask: 'a\nb' }), T1)).toThrow(Refused);
     expect(() => applySet(base, input({ state: 'paused', questions: ['A\nB (**x** | y)'] }), T1)).toThrow(Refused);
-    expect(() => applySet(base, input({ state: 'complete', toTest: 'a\nb' }), T1)).toThrow(Refused);
+    expect(() => applySet(base, input({ state: 'handed-off', toTest: 'a\nb' }), T1)).toThrow(Refused);
     expect(() => applySet(base, input({ gate: 'design', reason: 'a\nb' }), T1)).toThrow(Refused);
   });
   it('numbers the questions from 1', () => {
@@ -120,18 +120,18 @@ describe('applySet: refusals', () => {
 describe('applySet: rounds, prep, version, turn', () => {
   const base = record({ approved: { design: T0, implementation: T0 } });
   it('complete adds a round; working adds none', () => {
-    expect(applySet(base, input({ state: 'complete', toTest: 'open it' }), T1).rounds.implementation).toBe(1);
+    expect(applySet(base, input({ state: 'handed-off', toTest: 'open it' }), T1).rounds.implementation).toBe(1);
     expect(applySet(base, input({ state: 'working' }), T1).rounds.implementation).toBe(0);
   });
   it('writing complete again at a gate already complete adds no round', () => {
-    const complete = record({ state: 'complete', toTest: 'open it', rounds: { design: 1, implementation: 1, prep: 0 } });
-    expect(applySet(complete, input({ state: 'complete', toTest: 'open it, then scroll' }), T1).rounds.implementation).toBe(1);
+    const complete = record({ state: 'handed-off', toTest: 'open it', rounds: { design: 1, implementation: 1, prep: 0 } });
+    expect(applySet(complete, input({ state: 'handed-off', toTest: 'open it, then scroll' }), T1).rounds.implementation).toBe(1);
     const paused = record({ state: 'paused', rounds: { design: 1, implementation: 1, prep: 0 } });
-    expect(applySet(paused, input({ state: 'complete', toTest: 'open it' }), T1).rounds.implementation).toBe(2);
+    expect(applySet(paused, input({ state: 'handed-off', toTest: 'open it' }), T1).rounds.implementation).toBe(2);
   });
   it('prep complete stores the head commit, and needs one', () => {
-    expect(applySet(base, input({ gate: 'prep', state: 'complete', headSha: 'abc1234' }), T1).prepSha).toBe('abc1234');
-    expect(() => applySet(base, input({ gate: 'prep', state: 'complete' }), T1)).toThrow(Refused);
+    expect(applySet(base, input({ gate: 'prep', state: 'handed-off', headSha: 'abc1234' }), T1).prepSha).toBe('abc1234');
+    expect(() => applySet(base, input({ gate: 'prep', state: 'handed-off' }), T1)).toThrow(Refused);
   });
   it('goes up by one each time', () => {
     expect(applySet(base, input(), T1).version).toBe(4);
@@ -140,14 +140,14 @@ describe('applySet: rounds, prep, version, turn', () => {
     expect(applySet(base, input({ state: 'working' }), T1).turnSince).toBe(T0);
     expect(applySet(base, input({ state: 'paused', questions: ['A? (**x** | y)'] }), T1).turnSince).toBe(T1);
     const paused = record({ state: 'paused', turnSince: T0 });
-    expect(applySet(paused, input({ state: 'complete', toTest: 'x' }), T1).turnSince).toBe(T0);
+    expect(applySet(paused, input({ state: 'handed-off', toTest: 'x' }), T1).turnSince).toBe(T0);
   });
 });
 
 describe('turnOf and gatesOf', () => {
   it('says whose turn each state is', () => {
     expect(turnOf('paused')).toBe('owner');
-    expect(turnOf('complete')).toBe('owner');
+    expect(turnOf('handed-off')).toBe('owner');
     expect(turnOf('working')).toBe('claude');
     expect(turnOf('parked')).toBe('nobody');
   });
@@ -162,7 +162,7 @@ describe('turnOf and gatesOf', () => {
 });
 
 describe('checkAnswer', () => {
-  const asked = record({ state: 'complete', questions: [parseQuestion('Colour? (**red** | green)', 1)] });
+  const asked = record({ state: 'handed-off', questions: [parseQuestion('Colour? (**red** | green)', 1)] });
   const ok = { version: 3, choices: {}, approval: null, note: '', rebase: false };
   it('accepts a good answer', () => {
     expect(checkAnswer(asked, { ...ok, choices: { '1': 'green' }, approval: 'looks good, prep for merge' })).toBeNull();
@@ -195,7 +195,7 @@ describe('checkAnswer', () => {
     expect(checkAnswer(asked, { ...ok, note: 'x'.repeat(2000) })).toBeNull();
   });
   it('accepts a rebase request only at prep complete, and only with no choices or approval', () => {
-    const prepped = record({ gate: 'prep', state: 'complete', questions: [] });
+    const prepped = record({ gate: 'prep', state: 'handed-off', questions: [] });
     const rebase = { ...ok, note: 'Rebase onto main', rebase: true };
     expect(checkAnswer(prepped, rebase)).toBeNull();
     expect(checkAnswer({ ...prepped, state: 'paused' }, rebase)).toBe('There is nothing to rebase here');
@@ -204,7 +204,7 @@ describe('checkAnswer', () => {
     expect(checkAnswer(askedAtPrep, { ...rebase, choices: { '1': 'red' } })).toBe('A rebase request carries no choices');
   });
   it('accepts a note alone in any state', () => {
-    for (const state of ['working', 'paused', 'complete', 'parked'] as const) {
+    for (const state of ['working', 'paused', 'handed-off', 'parked'] as const) {
       expect(checkAnswer(record({ state }), { ...ok, note: 'a thought' })).toBeNull();
     }
   });
