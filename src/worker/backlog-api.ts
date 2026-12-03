@@ -50,7 +50,7 @@ async function itemsWithTitles(env: Env, deps: ApiDeps, repo: string, raw: unkno
   const problem = itemsProblem(items);
   if (problem) throw new Refused(problem);
   if (items.length === 0) return [];
-  const got = await deps.facts(env, [], true, items.map((i) => ({ repo, n: i.issue })));
+  const got = await deps.facts(env, [], items.map((i) => ({ repo, n: i.issue })));
   return items.map((i) => {
     const f = got.facts.find((x) => x.repo === repo && x.number === i.issue);
     if (!f) throw new Refused(`Couldn't read ${itemKey(repo, i.issue)} from GitHub${got.errors.length > 0 ? `: ${got.errors.join('; ')}` : ''}`);

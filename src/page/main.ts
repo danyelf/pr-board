@@ -2,12 +2,13 @@
 import type { BoardPage, PickupCard, ProposalCard } from '../shared/backlog-view.ts';
 import type { CardView } from '../shared/view.ts';
 import { drawBacklog, drawPickup, drawProposal, drawSessions, drawWaiting, initialProposalForm, type BacklogHandlers, type ProposalForm } from './backlog.ts';
-import { arrange, clock, drawCard, showChanged, showError, showRebasing, showSending, showStartingAgain, type CardHandlers } from './draw.ts';
+import { arrange, drawCard, showChanged, showError, showRebasing, showSending, showStartingAgain, statusText, type CardHandlers } from './draw.ts';
 import { el } from './el.ts';
 import { afterRefusal, formProblem, initialForm, toAnswer, type FormState } from './form.ts';
 import { plan } from './merge.ts';
 
 const REFRESH_MS = 30_000;
+const REFRESH_SOON_MS = 5_000;
 
 type View = 'turn' | 'everything';
 
@@ -342,9 +343,18 @@ function layout(): void {
 }
 
 function showStatus(failed: boolean): void {
-  const when = lastGood ? clock(lastGood) : 'never';
-  statusLine.textContent = failed ? `Couldn't refresh; last updated ${when}` : `Updated ${when}`;
+  statusLine.textContent = statusText(failed, lastGood, board?.github ?? null, new Date());
   statusLine.classList.toggle('failed', failed);
+}
+
+/** While the board shows old GitHub facts with a fresh read on its way, asks again soon rather than at the next 30 s. */
+let soon: ReturnType<typeof setTimeout> | null = null;
+function refreshSoon(): void {
+  if (soon !== null) clearTimeout(soon);
+  soon = setTimeout(() => {
+    soon = null;
+    if (doc.visibilityState === 'visible') void refresh();
+  }, REFRESH_SOON_MS);
 }
 
 function showErrors(list: string[]): void {
@@ -376,6 +386,7 @@ async function refresh(): Promise<void> {
     showErrors(next.errors);
     layout();
     showStatus(false);
+    if (next.github.refreshing) refreshSoon();
   } catch {
     showStatus(true);
   } finally {

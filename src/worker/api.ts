@@ -10,26 +10,31 @@ import { BadRequest } from './bad-request.ts';
 import { BACKLOG_CLAUDE_GET, BACKLOG_CLAUDE_POST, BACKLOG_OWNER_POST, handleBacklog } from './backlog-api.ts';
 import { endPickup, lastLook, openPickups, pageProposals } from './backlog-store.ts';
 import type { setLabels } from './github.ts';
+import { keepErrors, keepRead, keptRead, startRefresh, type GithubRead } from './github-read-store.ts';
 import { addAnswer, answersFor, claim, confirm, endWork, findWork, giveUp, importWork, openWork, serviceClaims, setStatus, startAgain, unclaim, unclaimedAnswers, unclaimedOlderThan, type ItemRef } from './store.ts';
+import { message } from '../shared/helpers.ts';
 
 export type { BoardPage };
 
 export interface FactsResult {
   facts: Facts[];
   errors: string[];
-  /** True when the facts came from the cache, so the labels they show may be out of date. */
-  fromCache: boolean;
 }
 
 export interface ApiDeps {
   now: () => Date;
-  /** `extra` names items to read even when they have no record yet. */
-  facts: (env: Env, records: WorkRecord[], fresh: boolean, extra: ItemRef[]) => Promise<FactsResult>;
+  /** Reads GitHub for the records' items; `extra` names items to read even when they have no record yet. */
+  facts: (env: Env, records: WorkRecord[], extra: ItemRef[]) => Promise<FactsResult>;
   setLabels: typeof setLabels;
   waitUntil: (p: Promise<unknown>) => void;
-  /** Each repo's open issues, for the backlog's counts; from the cache when it can. */
+  /** Reads each repo's open issues from GitHub, for the backlog's counts. */
   backlogIssues: (env: Env, repos: string[]) => Promise<{ repos: RepoIssues[]; errors: string[] }>;
 }
+
+/** A kept GitHub read younger than this is shown as current; an older one is shown while a fresh read runs behind it. */
+export const FRESH_MS = 60_000;
+/** A fresh read that started less than this long ago is left to finish rather than another started. */
+export const REFRESH_GAP_MS = 30_000;
 
 const MAX_BODY_BYTES = 64 * 1024;
 
@@ -84,25 +89,32 @@ class TooLarge extends Error {}
 
 const keyOf = (f: Facts) => itemKey(f.repo, f.number);
 
-/** Queues the label changes each card needs; the facts say what each item has now. */
-function queueLabels(env: Env, deps: ApiDeps, cards: CardView[], facts: Facts[]): void {
+/** The label writes each card needs; the facts say what each item has now. None of them fails. */
+function labelWrites(env: Env, deps: ApiDeps, cards: CardView[], facts: Facts[]): Promise<unknown>[] {
   const byKey = new Map(facts.map((f) => [keyOf(f), f]));
+  const writes: Promise<unknown>[] = [];
   for (const card of cards) {
     const f = byKey.get(card.key);
     if (!f || (card.labels.add.length === 0 && card.labels.remove.length === 0)) continue;
     // A failed label write is not worth failing the request, and the next fresh read tries again.
-    deps.waitUntil(deps.setLabels(env.GITHUB_TOKEN, f, card.labels.add, card.labels.remove).catch(() => undefined));
+    writes.push(deps.setLabels(env.GITHUB_TOKEN, f, card.labels.add, card.labels.remove).catch(() => undefined));
   }
+  return writes;
+}
+
+/** Queues the label changes each card needs, to run after the answer is sent. */
+function queueLabels(env: Env, deps: ApiDeps, cards: CardView[], facts: Facts[]): void {
+  for (const w of labelWrites(env, deps, cards, facts)) deps.waitUntil(w);
 }
 
 /**
- * The board built from every open record and its answers. Without facts given, it reads them for those records,
- * from the cache when it can.
+ * The board built from every open record and its answers. Without facts given, it uses the kept GitHub read,
+ * or reads GitHub when there is none.
  */
-async function currentView(env: Env, deps: ApiDeps, given?: FactsResult, extra: ItemRef[] = []): Promise<{ view: BoardView; records: WorkRecord[]; got: FactsResult }> {
+async function currentView(env: Env, deps: ApiDeps, given?: FactsResult): Promise<{ view: BoardView; records: WorkRecord[] }> {
   const { records, answers } = await openWork(env.DB);
-  const got = given ?? (await deps.facts(env, records, false, extra));
-  return { view: buildView(records, answers, got.facts, got.errors, deps.now()), records, got };
+  const got = given ?? (await keptRead(env.DB)) ?? (await deps.facts(env, records, []));
+  return { view: buildView(records, answers, got.facts, got.errors, deps.now()), records };
 }
 
 async function cardFor(env: Env, deps: ApiDeps, ref: ItemRef): Promise<CardView | null> {
@@ -111,27 +123,103 @@ async function cardFor(env: Env, deps: ApiDeps, ref: ItemRef): Promise<CardView 
   return record ? (view.everything.find((c) => c.key === itemKey(record.repo, recordNumber(record))) ?? null) : null;
 }
 
-async function board(env: Env, deps: ApiDeps): Promise<BoardPage> {
-  const now = deps.now().toISOString();
+/** What the board reads from GitHub: each open record's item, each picked-up issue, and the backlog of each repo the Mac service looks at. */
+interface Wanted { records: WorkRecord[]; extra: ItemRef[]; backlogRepos: string[] }
+
+const itemsOf = (w: Wanted) => [...w.records.map((r) => itemKey(r.repo, recordNumber(r))), ...w.extra.map((e) => itemKey(e.repo, e.n))];
+
+/** Reads the facts and the backlog from GitHub at the same time. */
+async function readGithub(env: Env, deps: ApiDeps, w: Wanted): Promise<GithubRead> {
+  const readAt = deps.now().toISOString();
+  const [got, backlog] = await Promise.all([deps.facts(env, w.records, w.extra), deps.backlogIssues(env, w.backlogRepos)]);
+  return { readAt, items: itemsOf(w), backlogRepos: w.backlogRepos, facts: got.facts, errors: got.errors, backlog };
+}
+
+/** A read that got no facts at all but error lines failed as a whole (GitHub refused, or couldn't be reached), and replaces no kept read. */
+const failed = (read: GithubRead) => read.facts.length === 0 && read.errors.length > 0;
+
+interface BoardRead extends GithubRead {
+  /** True when GitHub was read for this answer, so the labels can be set from it. */
+  fresh: boolean;
+  /** True when the facts are older than FRESH_MS, or miss an item, and a fresh read is on its way. */
+  refreshing: boolean;
+}
+
+/**
+ * The GitHub read the board shows: the kept one when there is one, however old, starting a fresh read behind it
+ * when it is old or misses an item asked for now. Only with no kept read at all does the board wait on GitHub.
+ */
+async function githubFor(env: Env, deps: ApiDeps, w: Wanted): Promise<BoardRead> {
+  const kept = await keptRead(env.DB);
+  if (!kept) {
+    const read = await readGithub(env, deps, w);
+    if (!failed(read)) await keepRead(env.DB, read);
+    return { ...read, fresh: true, refreshing: false };
+  }
+  const now = deps.now();
+  const covers = itemsOf(w).every((k) => kept.items.includes(k)) && w.backlogRepos.every((r) => kept.backlogRepos.includes(r));
+  if (now.getTime() - Date.parse(kept.readAt) < FRESH_MS && covers) return { ...kept, fresh: false, refreshing: false };
+  if (await startRefresh(env.DB, now.toISOString(), new Date(now.getTime() - REFRESH_GAP_MS).toISOString())) {
+    deps.waitUntil(refreshBehind(env, deps));
+  }
+  return { ...kept, fresh: false, refreshing: true };
+}
+
+/** Reads GitHub for the board as it is now, keeps the read and sets the labels it calls for. Never fails. */
+async function refreshBehind(env: Env, deps: ApiDeps): Promise<void> {
+  try {
+    const { records, answers } = await openWork(env.DB);
+    const pickups = await openPickups(env.DB);
+    const look = await lastLook(env.DB);
+    const read = await readGithub(env, deps, { records, extra: pickups.map((u) => ({ repo: u.repo, n: u.issue })), backlogRepos: look?.repos ?? [] });
+    if (failed(read)) {
+      // The kept facts stay, with the lines saying why they couldn't be refreshed; another try follows after REFRESH_GAP_MS.
+      await keepErrors(env.DB, read.errors);
+      return;
+    }
+    await keepRead(env.DB, read);
+    await Promise.all(labelWrites(env, deps, buildView(records, answers, read.facts, read.errors, deps.now()).everything, read.facts));
+  } catch (e) {
+    await keepErrors(env.DB, [`Couldn't read GitHub: ${message(e)}`]).catch(() => undefined);
+  }
+}
+
+/** The page, and a Server-Timing header saying where the time went. */
+async function board(env: Env, deps: ApiDeps): Promise<{ page: BoardPage; timing: string }> {
+  const started = Date.now();
+  const nowDate = deps.now();
+  const now = nowDate.toISOString();
+  const { records, answers } = await openWork(env.DB);
   let pickups = await openPickups(env.DB);
+  const look = await lastLook(env.DB);
+  const githubStarted = Date.now();
   // The picked-up issues are read too, for their titles and to see whether they have closed.
-  const { view, records, got } = await currentView(env, deps, undefined, pickups.map((u) => ({ repo: u.repo, n: u.issue })));
-  const byKey = new Map(got.facts.map((f) => [keyOf(f), f]));
+  const read = await githubFor(env, deps, { records, extra: pickups.map((u) => ({ repo: u.repo, n: u.issue })), backlogRepos: look?.repos ?? [] });
+  const githubMs = Date.now() - githubStarted;
+  const view = buildView(records, answers, read.facts, read.errors, nowDate);
+
+  const byKey = new Map(read.facts.map((f) => [keyOf(f), f]));
   for (const r of records) {
     const f = byKey.get(itemKey(r.repo, recordNumber(r)));
-    // Only an item whose facts were read can be said to have closed.
+    // Only an item whose facts were read can be said to have closed. Old facts can say so too: what merged stays merged.
     if (f && (f.merged || f.closedAt !== null)) await endWork(env.DB, r.id, f.merged ? 'merged' : 'closed', now);
   }
   // A picked-up issue closed on GitHub needs no session any more.
   const closed = pickups.filter((u) => byKey.get(itemKey(u.repo, u.issue))?.closedAt);
   for (const u of closed) await endPickup(env.DB, u.id, now);
   pickups = pickups.filter((u) => !closed.includes(u));
-  if (!got.fromCache) queueLabels(env, deps, view.everything, got.facts);
+  // Labels are set only from facts read just now, never from a kept read.
+  if (read.fresh) queueLabels(env, deps, view.everything, read.facts);
 
-  const look = await lastLook(env.DB);
-  const issues = await deps.backlogIssues(env, look?.repos ?? []);
-  const backlog = buildBacklog(look, await pageProposals(env.DB), pickups, records, issues.repos, got.facts, deps.now());
-  return { ...view, errors: [...view.errors, ...issues.errors], backlog };
+  const backlog = buildBacklog(look, await pageProposals(env.DB), pickups, records, read.backlog.repos, read.facts, nowDate);
+  const page: BoardPage = {
+    ...view, errors: [...view.errors, ...read.backlog.errors], backlog,
+    github: { readAt: read.readAt, refreshing: read.refreshing },
+  };
+  const ageS = Math.round((nowDate.getTime() - Date.parse(read.readAt)) / 1000);
+  const source = read.fresh ? 'read now' : `kept read, ${ageS} s old${read.refreshing ? ', fresh read behind' : ''}`;
+  const timing = `db;dur=${Date.now() - started - githubMs}, github;dur=${githubMs};desc="${source}"`;
+  return { page, timing };
 }
 
 function answerInput(b: Record<string, unknown>): AnswerInput {
@@ -156,7 +244,7 @@ async function status(env: Env, deps: ApiDeps, b: Record<string, unknown>): Prom
 
   const named = intOrNull(b, 'issue');
   const existing = await findWork(env.DB, ref);
-  const got = await deps.facts(env, existing ? [existing] : [], true, named === null ? [ref] : [ref, { repo: ref.repo, n: named }]);
+  const got = await deps.facts(env, existing ? [existing] : [], named === null ? [ref] : [ref, { repo: ref.repo, n: named }]);
   const factsOf = (facts: Facts[], n: number) => facts.find((x) => x.repo === ref.repo && x.number === n);
   const unreadable = (n: number, errors = got.errors) => json({ error: `Couldn't read ${ref.repo}#${n} from GitHub${errors.length > 0 ? `: ${errors.join('; ')}` : ''}` }, 502);
   const f = factsOf(got.facts, ref.n);
@@ -174,7 +262,7 @@ async function status(env: Env, deps: ApiDeps, b: Record<string, unknown>): Prom
     const linked = f.linkedIssue;
     let lf = factsOf(got.facts, linked);
     if (!lf) {
-      const again = await deps.facts(env, [], true, [{ repo: ref.repo, n: linked }]);
+      const again = await deps.facts(env, [], [{ repo: ref.repo, n: linked }]);
       lf = factsOf(again.facts, linked);
       // A failed read is not GitHub saying it is a PR; joining no issue then would split the PR from its issue's record for good.
       if (!lf) return unreadable(linked, again.errors);
@@ -272,7 +360,13 @@ export async function handleApi(req: Request, env: Env, who: Caller, deps: ApiDe
 
   const now = deps.now().toISOString();
   try {
-    if (path === '/api/board') return json(await board(env, deps));
+    if (path === '/api/board') {
+      const { page, timing } = await board(env, deps);
+      const res = json(page);
+      // The browser's developer tools show this under Network, Timing.
+      res.headers.set('Server-Timing', timing);
+      return res;
+    }
     if (path === '/api/work') {
       const n = Number(url.searchParams.get('number'));
       const repo = url.searchParams.get('repo');

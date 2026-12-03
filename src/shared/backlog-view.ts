@@ -78,8 +78,16 @@ export interface WaitingLine {
   reason: string;
 }
 
-/** What the page reads: the board, and the backlog at its foot. */
-export type BoardPage = BoardView & { backlog: BacklogView };
+/** How old the GitHub facts on the page are. */
+export interface GithubAge {
+  /** When GitHub was read for these facts. */
+  readAt: string;
+  /** True when they are older than a minute, or miss an item, and a fresh read is on its way. */
+  refreshing: boolean;
+}
+
+/** What the page reads: the board, the backlog at its foot, and how old the GitHub facts are. */
+export type BoardPage = BoardView & { backlog: BacklogView; github: GithubAge };
 
 export interface BacklogView {
   /** The Mac service's sessions at its last look; null when it has never reported. */

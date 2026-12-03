@@ -1,5 +1,6 @@
 // Cards, gate strips and sections, drawn from the board's JSON. Every element comes from `el`, so text
 // from GitHub or from Claude is always shown as text.
+import type { GithubAge } from '../shared/backlog-view.ts';
 import { NOTE_MAX } from '../shared/names.ts';
 import { NEEDS_CHANGES_PLACEHOLDER, OTHER_PLACEHOLDER, type CardView } from '../shared/view.ts';
 import { GATE_SHORT_NAMES, noteNeed } from '../shared/work.ts';
@@ -34,6 +35,20 @@ export function age(iso: string, now: Date): string {
   const hours = Math.floor(minutes / 60);
   if (hours < 24) return `${hours} h`;
   return `${Math.floor(hours / 24)} d`;
+}
+
+/**
+ * The line under the title: when the page last refreshed, or that it couldn't; while the GitHub facts shown are old
+ * and a fresh read is on its way, how old they are instead.
+ */
+export function statusText(failed: boolean, lastGood: Date | null, github: GithubAge | null, now: Date): string {
+  const when = lastGood ? clock(lastGood) : 'never';
+  if (failed) return `Couldn't refresh; last updated ${when}`;
+  if (github?.refreshing) {
+    const old = now.getTime() - Date.parse(github.readAt) < 60_000 ? 'less than a minute' : age(github.readAt, now);
+    return `GitHub facts from ${old} ago; refreshing…`;
+  }
+  return `Updated ${when}`;
 }
 
 /** Makes a link, or plain text when the address isn't one the page may link to. */

@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { drawBacklog, drawProposal, drawSessions, initialProposalForm } from '../src/page/backlog.ts';
-import { drawCard } from '../src/page/draw.ts';
+import { drawCard, statusText } from '../src/page/draw.ts';
 import type { ProposalCard } from '../src/shared/backlog-view.ts';
 import { el } from '../src/page/el.ts';
 import { afterRefusal, formProblem, initialForm, offersQuestions, toAnswer } from '../src/page/form.ts';
@@ -381,5 +381,24 @@ describe('the backlog on the page', () => {
     const { doc } = fakeDoc();
     const view = { sessions: null, repos: [], proposals: [], pickups: [], waiting: [] };
     expect(textOf(drawSessions(doc, view, NOW_D) as unknown as FakeElement)).toContain("hasn't reported in yet");
+  });
+});
+
+describe('the status line', () => {
+  const now = new Date('2026-12-03T18:45:00');
+  const at = (minutesAgo: number) => new Date(now.getTime() - minutesAgo * 60_000).toISOString();
+
+  it('says when the page last refreshed while the GitHub facts are current', () => {
+    expect(statusText(false, new Date('2026-12-03T10:41:00'), { readAt: at(0), refreshing: false }, now)).toBe('Updated 10:41');
+  });
+
+  it('says how old the GitHub facts are while a fresh read is on its way', () => {
+    expect(statusText(false, now, { readAt: at(3), refreshing: true }, now)).toBe('GitHub facts from 3 min ago; refreshing…');
+    expect(statusText(false, now, { readAt: at(0.5), refreshing: true }, now)).toBe('GitHub facts from less than a minute ago; refreshing…');
+  });
+
+  it('says the page could not refresh, whatever the facts', () => {
+    expect(statusText(true, new Date('2026-12-03T10:41:00'), { readAt: at(3), refreshing: true }, now)).toBe("Couldn't refresh; last updated 10:41");
+    expect(statusText(true, null, null, now)).toBe("Couldn't refresh; last updated never");
   });
 });

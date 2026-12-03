@@ -96,15 +96,16 @@ async function refusalMessage(res: Response): Promise<string | undefined> {
 // ---------------------------------------------------------------------------
 
 const FACT_LABELS = 20;
-const FACT_COMMENTS = 20;
+const FACT_COMMENTS = 5;
 const FACT_OPEN_PRS_PER_REPO = 50;
 
-// Comments are read for the preview address only, so only their text is asked for.
 const FACT_COMMON_FIELDS = `number title url body createdAt closedAt updatedAt
-  labels(first:${FACT_LABELS}){pageInfo{hasNextPage} nodes{name}}
-  comments(last:${FACT_COMMENTS}){pageInfo{hasPreviousPage} nodes{author{login} body}}`;
+  labels(first:${FACT_LABELS}){pageInfo{hasNextPage} nodes{name}}`;
 
+// Comments are read only for Cloudflare's preview address. Cloudflare posts that comment when the PR opens and edits
+// it on each deploy, so it is among the first few, and only their text is asked for.
 const FACT_PR_FIELDS = `${FACT_COMMON_FIELDS}
+  comments(first:${FACT_COMMENTS}){nodes{body}}
   isDraft isCrossRepository merged mergeStateStatus reviewDecision headRefName headRefOid baseRefName
   closingIssuesReferences(first:${CLOSING_ISSUES_PER_PR}){nodes{number repository{nameWithOwner}}}
   commits(last:1){nodes{commit{statusCheckRollup{state}}}}`;
@@ -113,7 +114,7 @@ interface FactNode {
   __typename?: string;
   number: number; title: string; url: string; body: string | null; createdAt: string; closedAt: string | null; updatedAt: string;
   labels: Connection<{ name: string }> | null;
-  comments: Connection<{ author: { login: string } | null; body: string }> | null;
+  comments?: Connection<{ body: string }> | null;
   isDraft?: boolean; isCrossRepository?: boolean; merged?: boolean; mergeStateStatus?: string | null; reviewDecision?: string | null;
   headRefName?: string; headRefOid?: string; baseRefName?: string;
   closingIssuesReferences?: Connection<{ number: number; repository: { nameWithOwner: string } | null }> | null;
@@ -163,6 +164,117 @@ function factsFrom(repo: string, node: FactNode, isPr: boolean, report: Report):
   };
 }
 
+type Graphql = ReturnType<typeof graphqlWith>;
+
+interface BatchRead {
+  errors: string[];
+  repos: {
+    name: string;
+    /** The repo's open PRs, when the first pass read them. */
+    open: Set<number> | null;
+    found: FactsPending[];
+    /** Listed numbers that are PRs but not among the open PRs read, so the second pass reads them in full. */
+    prsToRead: number[];
+  }[];
+}
+
+/**
+ * One GraphQL query for up to REPOS_PER_QUERY repos. The first pass (`firstPass`) reads each repo's open PRs and its
+ * listed numbers, but of a listed PR only that it is one. The second pass reads its listed numbers as PRs in full.
+ */
+async function readBatch(graphql: Graphql, batch: { name: string; listed: number[] }[], firstPass: boolean): Promise<BatchRead> {
+  const errors: string[] = [];
+  const listedPr = firstPass ? '... on PullRequest { number }' : `... on PullRequest { ${FACT_PR_FIELDS} }`;
+  const aliases = batch.map(({ name, listed }, k) => {
+    const [owner, repo] = name.split('/');
+    const openPrs = firstPass
+      ? `  openPrs: pullRequests(first: ${FACT_OPEN_PRS_PER_REPO}, states: OPEN, orderBy: {field: UPDATED_AT, direction: DESC}) { pageInfo { hasNextPage } nodes { ${FACT_PR_FIELDS} } }\n`
+      : '';
+    const items = listed.map((n) => `  i${n}: issueOrPullRequest(number: ${n}) { __typename ${listedPr} ... on Issue { ${FACT_COMMON_FIELDS} } }`);
+    return `r${k}: repository(owner: "${owner}", name: "${repo}") {\n${openPrs}${items.join('\n')}\n}`;
+  });
+  const res = await graphql<Record<string, Record<string, unknown> | null>>(`query {\n${aliases.join('\n')}\n}`);
+  const failed = new Map<string, string>();
+  for (const err of res.errors ?? []) {
+    const alias = err.path?.[0];
+    const name = typeof alias === 'string' && /^r\d+$/.test(alias) ? batch[Number(alias.slice(1))]?.name : undefined;
+    const item = err.path?.[1];
+    if (name && typeof item === 'string' && /^i\d+$/.test(item)) errors.push(`Couldn't read ${name}#${item.slice(1)}: ${err.message}`);
+    else if (name) { if (!failed.has(name)) failed.set(name, err.message); }
+    else errors.push(`GitHub said: ${err.message}`);
+  }
+  for (const [name, message] of failed) errors.push(`Couldn't read ${name}: ${message}`);
+
+  const repos: BatchRead['repos'] = [];
+  batch.forEach(({ name }, k) => {
+    const data = res.data?.[`r${k}`];
+    if (!data) return;
+    // A repo whose data is incomplete is left out whole, with a line saying so, rather than half shown.
+    const repoErrors: string[] = [];
+    const report: Report = (m) => repoErrors.push(m);
+    try {
+      const found: FactsPending[] = [];
+      let open: Set<number> | null = null;
+      if (firstPass) {
+        const prs = listOf(data.openPrs as Connection<FactNode> | null, 'list of open PRs');
+        if (prs.cutOff) report(`More than ${FACT_OPEN_PRS_PER_REPO} open PRs in ${name}; some may be missing from this page`);
+        open = new Set<number>();
+        for (const pr of prs.items) {
+          open.add(pr.number);
+          found.push({ facts: factsFrom(name, pr, true, report), base: pr.baseRefName ?? '', fromFork: pr.isCrossRepository === true });
+        }
+      }
+      const prsToRead: number[] = [];
+      for (const [key, value] of Object.entries(data)) {
+        const node = value as FactNode | null;
+        if (!/^i\d+$/.test(key) || !node) continue;
+        const isPr = node.__typename === 'PullRequest';
+        if (isPr && firstPass) {
+          if (!open!.has(node.number)) prsToRead.push(node.number);
+          continue;
+        }
+        found.push({ facts: factsFrom(name, node, isPr, report), base: node.baseRefName ?? '', fromFork: node.isCrossRepository === true });
+      }
+      repos.push({ name, open, found, prsToRead });
+      errors.push(...repoErrors);
+    } catch (e) {
+      errors.push(`Couldn't read ${name}: ${message(e)}`);
+    }
+  });
+  return { errors, repos };
+}
+
+/**
+ * Sets behindBase on each PR whose base branch has commits its branch lacks, in one GraphQL query for all of them.
+ * Returns a line for each PR it couldn't compare.
+ */
+async function compareWithBase(graphql: Graphql, prs: FactsPending[]): Promise<string[]> {
+  if (prs.length === 0) return [];
+  const byRepo = new Map<string, FactsPending[]>();
+  for (const p of prs) byRepo.set(p.facts.repo, [...(byRepo.get(p.facts.repo) ?? []), p]);
+  const groups = [...byRepo.values()];
+  const aliases = groups.map((group, k) => {
+    const [owner, repo] = group[0]!.facts.repo.split('/');
+    const refs = group.map((p, j) =>
+      `  c${j}: ref(qualifiedName: ${JSON.stringify(`refs/heads/${p.base}`)}) { compare(headRef: ${JSON.stringify(p.facts.headRef ?? '')}) { behindBy } }`);
+    return `r${k}: repository(owner: "${owner}", name: "${repo}") {\n${refs.join('\n')}\n}`;
+  });
+  const failed = (p: FactsPending) => `Couldn't compare ${p.facts.repo}#${p.facts.number} with ${p.base}`;
+  let res: GraphqlResponse<Record<string, Record<string, { compare: { behindBy: number } | null } | null> | null>>;
+  try {
+    res = await graphql(`query {\n${aliases.join('\n')}\n}`);
+  } catch {
+    return prs.map(failed);
+  }
+  const errors: string[] = [];
+  groups.forEach((group, k) => group.forEach((p, j) => {
+    const behind = res.data?.[`r${k}`]?.[`c${j}`]?.compare?.behindBy;
+    if (typeof behind === 'number') p.facts.behindBase = behind > 0;
+    else errors.push(failed(p));
+  }));
+  return errors;
+}
+
 /**
  * What GitHub says about PRs and issues. `want` names the repos to read and the numbers to read in each:
  * a repo is read if it was pushed to within REPO_WINDOW_DAYS or is listed. Each repo gives its open PRs,
@@ -174,7 +286,6 @@ export async function fetchFacts(
   now: Date,
   fetchFn: typeof fetch = defaultFetch,
 ): Promise<{ facts: Facts[]; errors: string[] }> {
-  const headers = headersFor(token);
   const errors: string[] = [];
   const graphql = graphqlWith(token, fetchFn);
 
@@ -198,83 +309,45 @@ export async function fetchFacts(
     }
     const repos = [...numbersIn.keys()];
 
+    // The first pass reads each repo's open PRs, and the listed numbers that are issues. A listed number that is a PR
+    // is usually among the open PRs already, so the first pass only asks whether it is one; the PRs that aren't
+    // (merged, closed, or past the first page of open PRs) are read in full in a second pass.
+    const batchesOf = <T>(list: T[]) => Array.from({ length: Math.ceil(list.length / REPOS_PER_QUERY) }, (_, i) => list.slice(i * REPOS_PER_QUERY, (i + 1) * REPOS_PER_QUERY));
+    const first = await Promise.all(batchesOf(repos).map((batch) =>
+      readBatch(graphql, batch.map((name) => ({ name, listed: [...numbersIn.get(name)!] })), true)));
     const pending = new Map<string, FactsPending>();
     const openByRepo = new Map<string, Set<number>>();
-    for (let i = 0; i < repos.length; i += REPOS_PER_QUERY) {
-      const batch = repos.slice(i, i + REPOS_PER_QUERY);
-      const aliases = batch.map((name, k) => {
-        const [owner, repo] = name.split('/');
-        const listed = [...numbersIn.get(name)!].map((n) =>
-          `  i${n}: issueOrPullRequest(number: ${n}) { __typename ... on PullRequest { ${FACT_PR_FIELDS} } ... on Issue { ${FACT_COMMON_FIELDS} } }`);
-        return `r${k}: repository(owner: "${owner}", name: "${repo}") {
-  openPrs: pullRequests(first: ${FACT_OPEN_PRS_PER_REPO}, states: OPEN, orderBy: {field: UPDATED_AT, direction: DESC}) { pageInfo { hasNextPage } nodes { ${FACT_PR_FIELDS} } }
-${listed.join('\n')}
-}`;
-      });
-      const res = await graphql<Record<string, Record<string, unknown> | null>>(`query {\n${aliases.join('\n')}\n}`);
-      const failed = new Map<string, string>();
-      for (const err of res.errors ?? []) {
-        const alias = err.path?.[0];
-        const name = typeof alias === 'string' && /^r\d+$/.test(alias) ? batch[Number(alias.slice(1))] : undefined;
-        const item = err.path?.[1];
-        if (name && typeof item === 'string' && /^i\d+$/.test(item)) errors.push(`Couldn't read ${name}#${item.slice(1)}: ${err.message}`);
-        else if (name) { if (!failed.has(name)) failed.set(name, err.message); }
-        else errors.push(`GitHub said: ${err.message}`);
-      }
-      for (const [name, message] of failed) errors.push(`Couldn't read ${name}: ${message}`);
-      batch.forEach((name, k) => {
-        const data = res.data?.[`r${k}`];
-        if (!data) return;
-        // A repo whose data is incomplete is left out whole, with a line saying so, rather than half shown.
-        const repoErrors: string[] = [];
-        const report: Report = (m) => repoErrors.push(m);
-        try {
-          const found: FactsPending[] = [];
-          const prs = listOf(data.openPrs as Connection<FactNode> | null, 'list of open PRs');
-          if (prs.cutOff) report(`More than ${FACT_OPEN_PRS_PER_REPO} open PRs in ${name}; some may be missing from this page`);
-          const open = new Set<number>();
-          for (const pr of prs.items) {
-            open.add(pr.number);
-            found.push({ facts: factsFrom(name, pr, true, report), base: pr.baseRefName ?? '', fromFork: pr.isCrossRepository === true });
-          }
-          for (const [key, value] of Object.entries(data)) {
-            const node = value as FactNode | null;
-            if (!/^i\d+$/.test(key) || !node) continue;
-            const isPr = node.__typename === 'PullRequest';
-            found.push({ facts: factsFrom(name, node, isPr, report), base: node.baseRefName ?? '', fromFork: node.isCrossRepository === true });
-          }
-          openByRepo.set(name, open);
-          for (const p of found) {
-            const key = itemKey(name, p.facts.number);
+    const take = (batches: BatchRead[]) => {
+      for (const b of batches) {
+        errors.push(...b.errors);
+        for (const r of b.repos) {
+          if (r.open) openByRepo.set(r.name, r.open);
+          for (const p of r.found) {
+            const key = itemKey(r.name, p.facts.number);
             if (!pending.has(key)) pending.set(key, p);
           }
-          errors.push(...repoErrors);
-        } catch (e) {
-          errors.push(`Couldn't read ${name}: ${message(e)}`);
         }
-      });
-    }
+      }
+    };
+    take(first);
+
+    // Only so many PRs can be compared with their base. PRs from forks are skipped, since their branches aren't in this repo.
+    // The open PRs all come from the first pass, so the comparison runs alongside the second.
+    const open = [...pending.values()].filter((p) => p.facts.kind === 'pr' && p.facts.closedAt === null && !p.fromFork);
+    const toCheck = open.slice(0, MAX_COMPARE_CALLS);
+    const leftOver = first.flatMap((b) => b.repos).filter((r) => r.prsToRead.length > 0).map((r) => ({ name: r.name, listed: r.prsToRead }));
+    const [second, compareErrors] = await Promise.all([
+      Promise.all(batchesOf(leftOver).map((batch) => readBatch(graphql, batch, false))),
+      compareWithBase(graphql, toCheck),
+    ]);
+    take(second);
+    errors.push(...compareErrors);
+    if (open.length > toCheck.length) errors.push(`Didn't check ${open.length - toCheck.length} PRs against their base branch`);
 
     const all = [...pending.values()];
     for (const { facts } of all) {
       if (facts.stackedOn !== null) facts.stackedOnOpen = openByRepo.get(facts.repo)?.has(facts.stackedOn) ?? false;
     }
-
-    // Only so many PRs can be compared with their base. PRs from forks are skipped, since their branches aren't in this repo.
-    const open = all.filter((p) => p.facts.kind === 'pr' && p.facts.closedAt === null && !p.fromFork);
-    const toCheck = open.slice(0, MAX_COMPARE_CALLS);
-    await Promise.all(toCheck.map(async (p) => {
-      const range = `${p.base}...${p.facts.headRef ?? ''}`.split('/').map(encodeURIComponent).join('/');
-      try {
-        const res = await fetchFn(`https://api.github.com/repos/${p.facts.repo}/compare/${range}`, { headers });
-        if (!res.ok) { errors.push(`Couldn't compare ${p.facts.repo}#${p.facts.number} with ${p.base}`); return; }
-        const body = (await res.json()) as { behind_by?: number };
-        p.facts.behindBase = (body.behind_by ?? 0) > 0;
-      } catch {
-        errors.push(`Couldn't compare ${p.facts.repo}#${p.facts.number} with ${p.base}`);
-      }
-    }));
-    if (open.length > toCheck.length) errors.push(`Didn't check ${open.length - toCheck.length} PRs against their base branch`);
 
     return { facts: all.map((p) => p.facts), errors };
   } catch (e) {
