@@ -1,0 +1,62 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>
+  body { margin: 0; background: #fff; font: 14px -apple-system, system-ui, sans-serif; color: #1f1f1f; }
+  .wrap { padding: 24px 28px; width: 1000px; }
+  h1 { font-size: 18px; margin: 0 0 4px; }
+  p.sub { margin: 0 0 18px; color: #5c5c5c; }
+  h2 { font-size: 14px; margin: 18px 0 6px; font-weight: 600; }
+  .lbl { fill: #1f1f1f; font-size: 12px; }
+  .axis { fill: #5c5c5c; font-size: 11px; }
+  .grid { stroke: #e6e6e6; stroke-width: 1; }
+  .legend { display: flex; gap: 18px; margin-top: 14px; color: #3d3d3d; font-size: 13px; }
+  .legend span::before { content: ""; display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; background: var(--c); }
+</style></head>
+<body><div class="wrap">
+<h1>Where a fresh board load waits: every step is a GitHub read, one after another</h1>
+<p class="sub">Measured from the Mac on 2026-12-03 by running the Worker's own read code with a stopwatch on each request. The page shows nothing until the last bar ends.</p>
+<div id="charts"></div>
+<div class="legend">
+  <span style="--c:#257de0">List of repos</span>
+  <span style="--c:#f47230">Open PRs and the board's items (5 repos per query)</span>
+  <span style="--c:#00b894">"Behind main?" checks (one request per open PR, in parallel)</span>
+  <span style="--c:#6a4ce2">Backlog's open issues</span>
+</div>
+</div>
+<script>
+const C = { list: '#257de0', prs: '#f47230', cmp: '#00b894', backlog: '#6a4ce2' };
+const runs = [
+  { title: 'Today\'s repos as danyel-claude sees them (4 repos, 4 open PRs): 3.9 s', steps: [
+    ['list', 'repo list', 0, 621],
+    ['prs', 'repos 1–4: 322 KB', 622, 2534],
+    ['cmp', '4 checks', 2543, 3180],
+    ['backlog', 'backlog', 3184, 3919],
+  ]},
+  { title: 'Same, plus six DataRecce repos, if Danyel\'s token sees them (10 repos, 23 open PRs): 8.7 s', steps: [
+    ['list', 'repo list', 0, 427],
+    ['prs', 'repos 1–5: 359 KB', 428, 3596],
+    ['prs', 'repos 6–10: 277 KB', 3605, 6355],
+    ['cmp', '20 checks (3 skipped)', 6362, 8193],
+    ['backlog', 'backlog', 8198, 8724],
+  ]},
+];
+const W = 1000, left = 0, max = 10500, rowH = 30, scale = (W - 20) / max;
+const charts = document.getElementById('charts');
+for (const run of runs) {
+  const h2 = document.createElement('h2'); h2.textContent = run.title; charts.append(h2);
+  const H = run.steps.length * rowH + 24;
+  let s = `<svg width="${W}" height="${H}" xmlns="http://www.w3.org/2000/svg">`;
+  for (let t = 0; t <= 10000; t += 1000) {
+    const x = left + t * scale;
+    s += `<line class="grid" x1="${x}" x2="${x}" y1="0" y2="${H - 18}"/><text class="axis" x="${x}" y="${H - 4}" text-anchor="${t === 0 ? 'start' : 'middle'}">${t / 1000} s</text>`;
+  }
+  run.steps.forEach(([kind, label, a, b], i) => {
+    const x = left + a * scale, w = Math.max(2, (b - a) * scale), y = i * rowH + 4;
+    s += `<rect x="${x}" y="${y}" width="${w}" height="${rowH - 10}" rx="4" fill="${C[kind]}"/>`;
+    s += `<text class="lbl" x="${x + w + 6}" y="${y + 15}">${label} · ${((b - a) / 1000).toFixed(1)} s</text>`;
+  });
+  s += '</svg>';
+  charts.insertAdjacentHTML('beforeend', s);
+}
+</script>
+</body></html>
