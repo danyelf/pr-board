@@ -29,6 +29,17 @@ function fake(opts: FakeOptions = {}) {
     if (url === 'https://api.github.com/graphql') {
       const query: string = sent.query;
       if (query.includes('viewer')) return Response.json(opts.repos ?? repoFixture());
+      if (query.includes('compare(headRef')) {
+        const data: Record<string, any> = {};
+        let repo = '';
+        for (const line of query.split('\n')) {
+          const r = line.match(/^(r\d+): repository/);
+          if (r) { repo = r[1]!; data[repo] = {}; continue; }
+          const c = line.match(/(c\d+): ref\(qualifiedName: "refs\/heads\/([^"]+)"\) \{ compare\(headRef: "([^"]+)"\)/);
+          if (c) data[repo][c[1]!] = { compare: { behindBy: opts.behind?.[`${c[2]}...${c[3]}`] ?? 0 } };
+        }
+        return Response.json({ data });
+      }
       const data: Record<string, any> = {};
       const errors: any[] = [];
       for (const m of query.matchAll(/(r\d+): repository\(owner: "([^"]+)", name: "([^"]+)"\)/g)) {
@@ -43,14 +54,18 @@ function fake(opts: FakeOptions = {}) {
       }
       return Response.json(errors.length ? { data, errors } : { data });
     }
-    const compare = url.match(/\/compare\/(.+)$/);
-    if (compare) return Response.json({ behind_by: opts.behind?.[decodeURIComponent(compare[1]!)] ?? 0 });
     return new Response('?', { status: 404 });
   }) as typeof fetch;
   return { fn, calls };
 }
 
 const get = (facts: { number: number }[], n: number) => facts.find((f) => f.number === n) as any;
+
+type Calls = ReturnType<typeof fake>['calls'];
+/** The GraphQL queries other than the comparison with the base branches. */
+const factQueries = (calls: Calls) => calls.filter((c) => c.url.endsWith('/graphql') && !c.query?.includes('compare(headRef'));
+/** How many PRs were compared with their base branch, over every query. */
+const compared = (calls: Calls) => calls.reduce((n, c) => n + (c.query?.match(/compare\(headRef/g)?.length ?? 0), 0);
 
 describe('fetchFacts', () => {
   it('reads the head commit, review decision and checks of an open PR', async () => {
@@ -129,22 +144,58 @@ describe('fetchFacts', () => {
   it('skips repos not pushed within 60 days, and reads the rest in one query', async () => {
     const { fn, calls } = fake();
     await fetchFacts('tok', [], NOW, fn);
-    expect(calls.filter((c) => c.url.endsWith('/graphql'))).toHaveLength(2); // repos, then one batch
+    expect(factQueries(calls)).toHaveLength(2); // repos, then one batch
   });
 
   it('batches at most five repos per query', async () => {
     const nodes = Array.from({ length: 7 }, (_, i) => ({ nameWithOwner: `danyelf/r${i}`, pushedAt: '2026-11-19T04:44:20Z', defaultBranchRef: { name: 'main' } }));
     const { fn, calls } = fake({ repos: { data: { viewer: { repositories: { nodes } } } } });
     await fetchFacts('tok', [], NOW, fn);
-    expect(calls.filter((c) => c.url.endsWith('/graphql'))).toHaveLength(3); // repos + 5 + 2
+    expect(factQueries(calls)).toHaveLength(3); // repos + 5 + 2
   });
 
-  it('asks only for the last 20 comments, and only for who wrote them and what they say', async () => {
-    const { fn, calls } = fake();
+  it('sends the batches of repos at the same time, not one after another', async () => {
+    const nodes = Array.from({ length: 7 }, (_, i) => ({ nameWithOwner: `danyelf/r${i}`, pushedAt: '2026-11-19T04:44:20Z', defaultBranchRef: { name: 'main' } }));
+    const inner = fake({ repos: { data: { viewer: { repositories: { nodes } } } } }).fn;
+    let inFlight = 0;
+    let most = 0;
+    const fn = (async (input: any, init?: any) => {
+      inFlight++;
+      most = Math.max(most, inFlight);
+      await new Promise((r) => setTimeout(r, 5));
+      try { return await inner(input, init); } finally { inFlight--; }
+    }) as typeof fetch;
     await fetchFacts('tok', [], NOW, fn);
+    expect(most).toBe(2);
+  });
+
+  it('asks only for the text of the first 5 comments of a PR, and for no comments of an issue', async () => {
+    const { fn, calls } = fake();
+    await fetchFacts('tok', [{ repo: REPO, numbers: [638] }], NOW, fn);
     const query = calls.find((c) => c.query?.includes('repository('))!.query!;
-    expect(query).toContain('comments(last:20){pageInfo{hasPreviousPage} nodes{author{login} body}}');
+    expect(query).toContain('comments(first:5){nodes{body}}');
+    expect(query).toMatch(/\.\.\. on Issue \{ number title url body createdAt closedAt updatedAt\s+labels\([^)]*\)\{pageInfo\{hasNextPage\} nodes\{name\}\} \}/);
     expect(query).not.toMatch(/timelineItems|reactions|files\(/);
+  });
+
+  it('does not read a listed PR in full when it is among the open PRs', async () => {
+    const { fn, calls } = fake();
+    const { facts } = await fetchFacts('tok', [{ repo: REPO, numbers: [641] }], NOW, fn);
+    expect(get(facts, 641).headRef).toBe('cantillation-quote-634');
+    expect(factQueries(calls)).toHaveLength(2);
+    expect(factQueries(calls)[1]!.query).toContain('i641: issueOrPullRequest(number: 641) { __typename ... on PullRequest { number }');
+  });
+
+  it('reads a listed PR that is not open in a second query, in full', async () => {
+    const { fn, calls } = fake();
+    const { facts, errors } = await fetchFacts('tok', [{ repo: REPO, numbers: [626, 641] }], NOW, fn);
+    expect(errors).toEqual([]);
+    expect(get(facts, 626).headSha).toMatch(/^[0-9a-f]{40}$/);
+    const queries = factQueries(calls);
+    expect(queries).toHaveLength(3);
+    expect(queries[2]!.query).not.toContain('openPrs');
+    expect(queries[2]!.query).toContain('i626: issueOrPullRequest');
+    expect(queries[2]!.query).not.toContain('i641');
   });
 
   it('reads the screenshots in a PR description', async () => {
@@ -192,7 +243,21 @@ describe('fetchFacts', () => {
     expect(get(facts, 641).behindBase).toBe(true);
     expect(get(facts, 640).behindBase).toBe(false);
     expect(get(facts, 626).behindBase).toBe(false);
-    expect(calls.filter((c) => c.url.includes('/compare/'))).toHaveLength(2);
+    expect(compared(calls)).toBe(2);
+  });
+
+  it('names a PR whose branch GitHub could not compare, and keeps the others', async () => {
+    const inner = fake({ behind: { 'main...cantillation-quote-634': 3 } }).fn;
+    const fn = (async (input: any, init?: any) => {
+      const res = await inner(input, init);
+      if (!String(init?.body ?? '').includes('compare(headRef')) return res;
+      const body: any = await res.json();
+      for (const c of Object.keys(body.data.r0)) if (body.data.r0[c].compare.behindBy === 0) body.data.r0[c].compare = null;
+      return Response.json({ ...body, errors: [{ type: 'NOT_FOUND', message: "Could not resolve head ref 'x'." }] });
+    }) as typeof fetch;
+    const { facts, errors } = await fetchFacts('tok', [], NOW, fn);
+    expect(get(facts, 641).behindBase).toBe(true);
+    expect(errors).toEqual([`Couldn't compare ${REPO}#640 with main`]);
   });
 
   it('does not compare PRs from forks with a base', async () => {
@@ -203,7 +268,7 @@ describe('fetchFacts', () => {
     };
     const { fn, calls } = fake({ itemsFor });
     const { errors } = await fetchFacts('tok', [], NOW, fn);
-    expect(calls.filter((c) => c.url.includes('/compare/'))).toHaveLength(1);
+    expect(compared(calls)).toBe(1);
     expect(errors).toEqual([]);
   });
 
@@ -216,7 +281,7 @@ describe('fetchFacts', () => {
     };
     const { fn, calls } = fake({ itemsFor });
     const { errors } = await fetchFacts('tok', [], NOW, fn);
-    expect(calls.filter((c) => c.url.includes('/compare/'))).toHaveLength(20);
+    expect(compared(calls)).toBe(20);
     expect(errors).toContain("Didn't check 6 PRs against their base branch");
   });
 

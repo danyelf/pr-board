@@ -168,16 +168,7 @@ describe('worker', () => {
 });
 
 describe('the GitHub facts loader', () => {
-  function fakeCache() {
-    const store = new Map<string, Response>();
-    const cache = {
-      match: async (req: Request) => store.get(req.url)?.clone(),
-      put: async (req: Request, res: Response) => { store.set(req.url, res); },
-    } as unknown as Cache;
-    return { cache, store };
-  }
-
-  function loader(over: { throws?: boolean; cache?: Cache; now?: () => Date } = {}) {
+  function loader(over: { throws?: boolean } = {}) {
     const asked: { repo: string; numbers: number[] }[][] = [];
     const load = makeFactsLoader({
       fetchFacts: async (_token, want) => {
@@ -185,8 +176,7 @@ describe('the GitHub facts loader', () => {
         if (over.throws) throw new Error('boom');
         return { facts: [facts({ number: 1 })], errors: [] };
       },
-      cache: over.cache,
-      now: over.now ?? (() => NOW),
+      now: () => NOW,
     });
     return { load, asked };
   }
@@ -196,7 +186,7 @@ describe('the GitHub facts loader', () => {
 
   it('reads each record by its PR, or its issue when it has no PR, and the extra items too', async () => {
     const { load, asked } = loader();
-    await load(env, [record('o/r', 3, 2), record('o/r', null, 4), record('o/s', 9, null)], false, [seven]);
+    await load(env, [record('o/r', 3, 2), record('o/r', null, 4), record('o/s', 9, null)], [seven]);
     expect(asked).toHaveLength(1);
     const byRepo = Object.fromEntries(asked[0]!.map((w) => [w.repo, [...w.numbers].sort((a, b) => a - b)]));
     expect(byRepo).toEqual({ 'o/r': [3, 4, 7], 'o/s': [9] });
@@ -204,71 +194,21 @@ describe('the GitHub facts loader', () => {
 
   it('reads an extra item that has no record at all', async () => {
     const { load, asked } = loader();
-    await load(env, [], false, [seven]);
+    await load(env, [], [seven]);
     expect(asked[0]).toEqual([{ repo: 'o/r', numbers: [7] }]);
   });
 
-  it('says whether the answer came from the cache', async () => {
-    const { cache } = fakeCache();
-    const { load, asked } = loader({ cache });
-    expect((await load(env, [], false, [seven])).fromCache).toBe(false);
-    expect((await load(env, [], false, [seven])).fromCache).toBe(true);
-    expect(asked).toHaveLength(1);
-  });
-
-  it('does not answer from a cached read that lacked an item asked for now', async () => {
-    const { cache } = fakeCache();
-    const { load, asked } = loader({ cache });
-    await load(env, [record('o/r', 3, null)], false, []);
-    const again = await load(env, [record('o/r', 3, null)], false, [seven]);
-    expect(again.fromCache).toBe(false);
-    expect(asked).toHaveLength(2);
-    expect(asked[1]).toEqual([{ repo: 'o/r', numbers: [3, 7] }]);
-  });
-
-  it('gives the same cached answer however the numbers are ordered', async () => {
-    const { cache } = fakeCache();
-    const { load, asked } = loader({ cache });
-    await load(env, [record('o/r', 3, null), record('o/r', 5, null)], false, []);
-    const again = await load(env, [record('o/r', 5, null), record('o/r', 3, null)], false, []);
-    expect(again.fromCache).toBe(true);
-    expect(asked).toHaveLength(1);
-  });
-
-  it('reads afresh when asked to, and does not say it came from the cache', async () => {
-    const { cache } = fakeCache();
-    const { load, asked } = loader({ cache });
-    await load(env, [], false, [seven]);
-    const fresh = await load(env, [], true, [seven]);
-    expect(fresh.fromCache).toBe(false);
+  it('reads GitHub every time it is asked; the board keeps the last read itself', async () => {
+    const { load, asked } = loader();
+    await load(env, [], [seven]);
+    await load(env, [], [seven]);
     expect(asked).toHaveLength(2);
   });
 
-  it('reads again in the next 60 second slot', async () => {
-    const { cache } = fakeCache();
-    let at = NOW;
-    const { load, asked } = loader({ cache, now: () => at });
-    await load(env, [], false, [seven]);
-    at = new Date(NOW.getTime() + 61_000);
-    await load(env, [], false, [seven]);
-    expect(asked).toHaveLength(2);
-  });
-
-  it('ignores a cached entry it cannot read', async () => {
-    const { cache, store } = fakeCache();
-    const { load, asked } = loader({ cache });
-    await load(env, [], false, [seven]);
-    for (const key of store.keys()) store.set(key, new Response('not json'));
-    expect((await load(env, [], false, [seven])).fromCache).toBe(false);
-    expect(asked).toHaveLength(2);
-  });
-
-  it('turns a failure to reach GitHub into an error line, and does not cache it', async () => {
-    const { cache, store } = fakeCache();
-    const { load } = loader({ cache, throws: true });
-    const got = await load(env, [], false, [seven]);
+  it('turns a failure to reach GitHub into an error line', async () => {
+    const { load } = loader({ throws: true });
+    const got = await load(env, [], [seven]);
     expect(got.facts).toEqual([]);
     expect(got.errors).toEqual(["Couldn't read GitHub: boom"]);
-    expect(store.size).toBe(0);
   });
 });

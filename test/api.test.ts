@@ -21,22 +21,26 @@ interface Harness {
   env: Env;
   deps: ApiDeps;
   items: Facts[];
-  fromCache: boolean;
+  /** Error lines the next GitHub reads give. */
+  githubErrors: string[];
+  /** The clock the API reads. */
+  at: Date;
+  /** While set, GitHub reads wait for it. */
+  hold: Promise<void> | null;
   labelCalls: { number: number; add: string[]; remove: string[] }[];
   waiting: Promise<unknown>[];
-  askedFresh: boolean[];
   askedExtra: ItemRef[][];
 }
 
 function harness(): Harness {
   const db = sqliteDb();
-  const h: Harness = { db, env: { DB: db, GITHUB_TOKEN: 't' } as Env, items: [], fromCache: false, labelCalls: [], waiting: [], askedFresh: [], askedExtra: [], deps: undefined as never };
+  const h: Harness = { db, env: { DB: db, GITHUB_TOKEN: 't' } as Env, items: [], githubErrors: [], at: NOW, hold: null, labelCalls: [], waiting: [], askedExtra: [], deps: undefined as never };
   h.deps = {
-    now: () => NOW,
-    facts: async (_env, _records, fresh, extra) => {
-      h.askedFresh.push(fresh);
+    now: () => h.at,
+    facts: async (_env, _records, extra) => {
       h.askedExtra.push(extra);
-      return { facts: h.items, errors: [], fromCache: h.fromCache };
+      if (h.hold) await h.hold;
+      return { facts: h.items, errors: h.githubErrors };
     },
     setLabels: async (_token, f, add, remove) => {
       h.labelCalls.push({ number: f.number, add, remove });
@@ -119,7 +123,6 @@ describe('the API', () => {
       assert.equal(body.record.gate, 'implementation');
       assert.equal(body.record.version, 1);
       assert.equal(body.handedOver, true);
-      assert.deepEqual(h.askedFresh, [true]);
       assert.deepEqual(h.askedExtra, [[{ repo: 'o/r', n: 5 }]]);
     });
     it('refuses the state\'s old name, "complete", and names the states it takes', async () => {
@@ -296,18 +299,177 @@ describe('the API', () => {
       await call(h, 'owner', 'GET', '/api/board');
       assert.ok(await findWork(h.db, { repo: 'o/r', n: 5 }));
     });
-    it('queues labels only when the facts are fresh', async () => {
+  });
+
+  describe('/api/board and the kept GitHub read', () => {
+    const later = (ms: number) => new Date(NOW.getTime() + ms);
+    type Page = { everything: { key: string; title: string | null }[]; errors: string[]; github: { readAt: string; refreshing: boolean } };
+    async function load(): Promise<{ page: Page; timing: string | null }> {
+      const res = await call(h, 'owner', 'GET', '/api/board');
+      assert.equal(res.status, 200);
+      return { page: (await res.json()) as Page, timing: res.headers.get('Server-Timing') };
+    }
+    /** Seeds a record, then clears what the status write queued and read. */
+    async function seeded(): Promise<void> {
       await seedPaused(h);
       await Promise.all(h.waiting);
       h.labelCalls.length = 0;
       h.waiting.length = 0;
-      h.fromCache = true;
-      await call(h, 'owner', 'GET', '/api/board');
-      assert.equal(h.waiting.length, 0);
-      h.fromCache = false;
-      await call(h, 'owner', 'GET', '/api/board');
-      await Promise.all(h.waiting);
+      h.askedExtra.length = 0;
+    }
+    async function finishBehind(): Promise<void> {
+      while (h.waiting.length > 0) await Promise.all(h.waiting.splice(0));
+    }
+
+    it('with no kept read, reads GitHub and waits, keeps the read, and sets labels from it', async () => {
+      await seeded();
+      const { page, timing } = await load();
+      assert.equal(h.askedExtra.length, 1);
+      assert.deepEqual(page.github, { readAt: NOW_ISO, refreshing: false });
+      assert.match(timing!, /^db;dur=\d+, github;dur=\d+;desc="read now"$/);
+      await finishBehind();
       assert.equal(h.labelCalls.length, 1);
+      const row = await h.db.prepare('SELECT read_at FROM github_read').first<{ read_at: string }>();
+      assert.equal(row?.read_at, NOW_ISO);
+    });
+
+    it('answers from a kept read younger than a minute without reading GitHub or setting labels', async () => {
+      await seeded();
+      await load();
+      await finishBehind();
+      h.askedExtra.length = 0;
+      h.labelCalls.length = 0;
+      h.at = later(30_000);
+      const { page, timing } = await load();
+      assert.equal(h.askedExtra.length, 0);
+      assert.equal(h.waiting.length, 0);
+      assert.deepEqual(page.github, { readAt: NOW_ISO, refreshing: false });
+      assert.match(timing!, /desc="kept read, 30 s old"/);
+    });
+
+    it('answers at once from an older kept read, says a fresh read is on its way, and the fresh read replaces it', async () => {
+      await seeded();
+      h.items = [facts({ number: 5, title: 'Old title' })];
+      await load();
+      await finishBehind();
+      h.askedExtra.length = 0;
+      h.labelCalls.length = 0;
+      h.items = [facts({ number: 5, title: 'New title' })];
+      h.at = later(180_000);
+      // GitHub is held shut, so this answer can only come back if it doesn't wait on GitHub.
+      let release = () => {};
+      h.hold = new Promise((r) => { release = r; });
+      const { page, timing } = await load();
+      assert.equal(page.everything[0]?.title, 'Old title');
+      assert.deepEqual(page.github, { readAt: NOW_ISO, refreshing: true });
+      assert.match(timing!, /desc="kept read, 180 s old, fresh read behind"/);
+      release();
+      await finishBehind();
+      assert.equal(h.askedExtra.length, 1);
+      // The labels the old facts called for were set already; the fresh read checks them again.
+      assert.equal(h.labelCalls.length, 1);
+      const next = await load();
+      assert.equal(next.page.everything[0]?.title, 'New title');
+      assert.deepEqual(next.page.github, { readAt: later(180_000).toISOString(), refreshing: false });
+    });
+
+    it('runs one fresh read at a time, and allows another 30 seconds after the last one started', async () => {
+      await seeded();
+      await load();
+      await finishBehind();
+      let release = () => {};
+      h.hold = new Promise((r) => { release = r; });
+      h.at = later(120_000);
+      await load();
+      h.at = later(149_000);
+      await load();
+      assert.equal(h.waiting.length, 1);
+      h.at = later(151_000);
+      await load();
+      assert.equal(h.waiting.length, 2);
+      release();
+      await finishBehind();
+    });
+
+    it('does not let a slow fresh read replace one begun after it', async () => {
+      await seeded();
+      await load();
+      await finishBehind();
+      let release = () => {};
+      h.hold = new Promise((r) => { release = r; });
+      h.at = later(120_000);
+      await load();
+      h.hold = null;
+      h.items = [facts({ number: 5, title: 'Later read' })];
+      h.at = later(151_000);
+      await load();
+      await h.waiting[1];
+      h.items = [facts({ number: 5, title: 'Slow read' })];
+      release();
+      await finishBehind();
+      const { page } = await load();
+      assert.equal(page.everything[0]?.title, 'Later read');
+      assert.equal(page.github.readAt, later(151_000).toISOString());
+    });
+
+    it('sets labels from the records as they are once GitHub has answered, not as they were when the read began', async () => {
+      await seeded();
+      await load();
+      await finishBehind();
+      h.labelCalls.length = 0;
+      let release = () => {};
+      h.hold = new Promise((r) => { release = r; });
+      h.at = later(120_000);
+      await load();
+      // The status is written straight to the database, since the status route would wait on the held GitHub read.
+      await setStatus(h.db, { repo: 'o/r', n: 5 }, { gate: 'implementation', state: 'parked', ask: 'Waiting on a deploy', questions: [], toTest: null, reason: null, noDesign: false, headSha: null, isPr: true, issue: null, replaces: null }, NOW_ISO);
+      release();
+      await finishBehind();
+      assert.equal(h.labelCalls.length, 1);
+      assert.ok(h.labelCalls[0]!.add.includes('parked'));
+    });
+
+    it('reads fresh behind a young kept read that misses an item asked for now', async () => {
+      await seeded();
+      await load();
+      await finishBehind();
+      h.items = [facts({ number: 5 }), facts({ number: 6 })];
+      await call(h, 'claude', 'POST', '/api/status', { ...STATUS, number: 6 });
+      await finishBehind();
+      const { page } = await load();
+      assert.equal(page.github.refreshing, true);
+      assert.deepEqual(page.everything.map((c) => c.key).sort(), ['o/r#5', 'o/r#6']);
+      assert.equal(page.everything.find((c) => c.key === 'o/r#6')?.title, 'o/r#6');
+      await finishBehind();
+      const next = await load();
+      assert.equal(next.page.github.refreshing, false);
+      assert.equal(next.page.everything.find((c) => c.key === 'o/r#6')?.title, 'Item 6');
+    });
+
+    it('keeps the old facts when a fresh read gets nothing, and shows why', async () => {
+      await seeded();
+      h.items = [facts({ number: 5, title: 'Old title' })];
+      await load();
+      await finishBehind();
+      h.items = [];
+      h.githubErrors = ['GitHub said 401 Unauthorized'];
+      h.at = later(120_000);
+      await load();
+      await finishBehind();
+      const { page } = await load();
+      assert.equal(page.everything[0]?.title, 'Old title');
+      assert.deepEqual(page.errors, ['GitHub said 401 Unauthorized']);
+      assert.deepEqual(page.github, { readAt: NOW_ISO, refreshing: true });
+    });
+
+    it('does not keep a first read that got nothing, so the next load tries again', async () => {
+      await seeded();
+      h.items = [];
+      h.githubErrors = ['GitHub said 401 Unauthorized'];
+      await load();
+      await load();
+      assert.equal(h.askedExtra.length, 2);
+      assert.equal(await h.db.prepare('SELECT id FROM github_read').first(), null);
     });
   });
 

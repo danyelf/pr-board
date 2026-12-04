@@ -1,5 +1,4 @@
 import type { JWTVerifyGetKey } from 'jose';
-import type { Facts } from '../shared/facts.ts';
 import { caller, type Env } from './access.ts';
 import { handleApi, type ApiDeps, type FactsResult } from './api.ts';
 import { fetchBacklogIssues, fetchFacts, setLabels } from './github.ts';
@@ -8,8 +7,6 @@ import { message } from '../shared/helpers.ts';
 import { recordNumber, type WorkRecord } from '../shared/work.ts';
 
 export type { Env } from './access.ts';
-
-const CACHE_SECONDS = 60;
 
 // Scripts and styles only from the Worker's own address, requests only back to it, images from the web (screenshots), nothing framed.
 const POLICY = "default-src 'none'; script-src 'self'; connect-src 'self'; img-src https:; style-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
@@ -49,7 +46,6 @@ export interface Handler {
 
 interface FactsDeps {
   fetchFacts: typeof fetchFacts;
-  cache?: Cache;
   now: () => Date;
 }
 
@@ -62,65 +58,26 @@ function wanted(records: Pick<WorkRecord, 'repo' | 'pr' | 'issue'>[], extra: Ite
   return [...byRepo].map(([repo, set]) => ({ repo, numbers: [...set].sort((a, b) => a - b) }));
 }
 
-/** One cached read per CACHE_SECONDS for each set of numbers asked for. */
-function cacheKey(want: { repo: string; numbers: number[] }[], at: Date): Request {
-  const slot = Math.floor(at.getTime() / (CACHE_SECONDS * 1000));
-  const asked = want.map((w) => `${w.repo}#${w.numbers.join(',')}`).sort().join(' ');
-  return new Request(`https://pr-board.internal/facts?slot=${slot}&asked=${encodeURIComponent(asked)}`);
-}
-
-/** Reads the facts from GitHub, keeping the answer for CACHE_SECONDS unless a fresh read is asked for. */
+/** Reads the facts from GitHub. The board keeps the last read itself, in its database. */
 export function makeFactsLoader(deps: FactsDeps): ApiDeps['facts'] {
-  return async (env, records, fresh, extra): Promise<FactsResult> => {
-    const want = wanted(records, extra);
-    const key = cacheKey(want, deps.now());
-    const hit = fresh ? undefined : await deps.cache?.match(key);
-    if (hit) {
-      try {
-        const cached = (await hit.json()) as { facts?: unknown; errors?: unknown };
-        if (Array.isArray(cached.facts) && Array.isArray(cached.errors)) {
-          return { facts: cached.facts as Facts[], errors: cached.errors as string[], fromCache: true };
-        }
-      } catch {
-        // An entry we can't read is as good as none; read fresh.
-      }
-    }
-    let result: { facts: Facts[]; errors: string[] };
+  return async (env, records, extra): Promise<FactsResult> => {
     try {
-      result = await deps.fetchFacts(env.GITHUB_TOKEN, want, deps.now());
+      return await deps.fetchFacts(env.GITHUB_TOKEN, wanted(records, extra), deps.now());
     } catch (e) {
-      // A failure to reach GitHub at all is not kept, so the next request tries again.
-      return { facts: [], errors: [`Couldn't read GitHub: ${message(e)}`], fromCache: false };
+      return { facts: [], errors: [`Couldn't read GitHub: ${message(e)}`] };
     }
-    // A read with error lines is kept too, so a partly failing GitHub isn't hit on every refresh.
-    await deps.cache?.put(key, new Response(JSON.stringify(result), { headers: { 'Cache-Control': `max-age=${CACHE_SECONDS}` } }));
-    return { ...result, fromCache: false };
   };
 }
 
-/** Reads each repo's open issues for the backlog, kept for CACHE_SECONDS like the facts. */
-export function makeBacklogLoader(deps: { fetchBacklogIssues: typeof fetchBacklogIssues; cache?: Cache; now: () => Date }): ApiDeps['backlogIssues'] {
+/** Reads each repo's open issues for the backlog. */
+export function makeBacklogLoader(deps: { fetchBacklogIssues: typeof fetchBacklogIssues }): ApiDeps['backlogIssues'] {
   return async (env, repos) => {
     if (repos.length === 0) return { repos: [], errors: [] };
-    const slot = Math.floor(deps.now().getTime() / (CACHE_SECONDS * 1000));
-    const key = new Request(`https://pr-board.internal/backlog?slot=${slot}&repos=${encodeURIComponent([...repos].sort().join(' '))}`);
-    const hit = await deps.cache?.match(key);
-    if (hit) {
-      try {
-        const cached = (await hit.json()) as { repos?: unknown; errors?: unknown };
-        if (Array.isArray(cached.repos) && Array.isArray(cached.errors)) return cached as Awaited<ReturnType<ApiDeps['backlogIssues']>>;
-      } catch {
-        // An entry we can't read is as good as none; read fresh.
-      }
-    }
-    let result: Awaited<ReturnType<ApiDeps['backlogIssues']>>;
     try {
-      result = await deps.fetchBacklogIssues(env.GITHUB_TOKEN, repos);
+      return await deps.fetchBacklogIssues(env.GITHUB_TOKEN, repos);
     } catch (e) {
       return { repos: [], errors: [`Couldn't read the backlogs from GitHub: ${message(e)}`] };
     }
-    await deps.cache?.put(key, new Response(JSON.stringify(result), { headers: { 'Cache-Control': `max-age=${CACHE_SECONDS}` } }));
-    return result;
   };
 }
 
@@ -128,15 +85,14 @@ interface Deps {
   fetchFacts?: typeof fetchFacts;
   fetchBacklogIssues?: typeof fetchBacklogIssues;
   setLabels?: typeof setLabels;
-  cache?: Cache;
   getKey?: JWTVerifyGetKey;
   now?: () => Date;
 }
 
 export function makeHandler(deps: Deps = {}): Handler {
   const now = deps.now ?? (() => new Date());
-  const loadFacts = makeFactsLoader({ fetchFacts: deps.fetchFacts ?? fetchFacts, cache: deps.cache, now });
-  const loadBacklog = makeBacklogLoader({ fetchBacklogIssues: deps.fetchBacklogIssues ?? fetchBacklogIssues, cache: deps.cache, now });
+  const loadFacts = makeFactsLoader({ fetchFacts: deps.fetchFacts ?? fetchFacts, now });
+  const loadBacklog = makeBacklogLoader({ fetchBacklogIssues: deps.fetchBacklogIssues ?? fetchBacklogIssues });
 
   return {
     async fetch(req, env, ctx) {
@@ -163,6 +119,4 @@ export function makeHandler(deps: Deps = {}): Handler {
   };
 }
 
-export default makeHandler({
-  cache: typeof caches === 'undefined' ? undefined : (caches as unknown as { default: Cache }).default,
-});
+export default makeHandler();

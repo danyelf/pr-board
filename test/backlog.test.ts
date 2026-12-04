@@ -158,6 +158,8 @@ describe('a proposal, end to end', () => {
 
     // Once the issue is closed it is no longer waiting.
     h.issues = [{ repo: 'o/r', complete: true, issues: [] }];
+    // The board shows its kept GitHub read for up to a minute; without it, it reads GitHub again.
+    await h.db.prepare('DELETE FROM github_read').run();
     expect(((await call(h, 'owner', '/api/board')).body as unknown as BoardPage).backlog.waiting).toEqual([]);
   });
 
