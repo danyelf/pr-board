@@ -3,6 +3,9 @@ import type { RepoIssues } from '../shared/backlog.ts';
 import type { Facts } from '../shared/facts.ts';
 import type { Db } from './store.ts';
 
+/** Each repo's open issues, for the backlog's counts, and the lines saying which couldn't be read. */
+export interface BacklogRead { repos: RepoIssues[]; errors: string[] }
+
 export interface GithubRead {
   readAt: string;
   /** The items ("owner/repo#N") the facts were asked for. */
@@ -11,7 +14,7 @@ export interface GithubRead {
   backlogRepos: string[];
   facts: Facts[];
   errors: string[];
-  backlog: { repos: RepoIssues[]; errors: string[] };
+  backlog: BacklogRead;
 }
 
 interface Row { read_at: string; asked: string; facts: string; errors: string; backlog: string }
@@ -37,12 +40,13 @@ export async function keptRead(db: Db): Promise<GithubRead | null> {
   }
 }
 
-/** Replaces the kept read, and marks no fresh read as running. */
+/** Replaces the kept read, unless a read begun later is kept already, and marks no fresh read as running. */
 export async function keepRead(db: Db, read: GithubRead): Promise<void> {
   await db.prepare(
     `INSERT INTO github_read (id, read_at, asked, facts, errors, backlog, refresh_started_at) VALUES (1, ?, ?, ?, ?, ?, NULL)
      ON CONFLICT (id) DO UPDATE SET read_at = excluded.read_at, asked = excluded.asked, facts = excluded.facts,
-       errors = excluded.errors, backlog = excluded.backlog, refresh_started_at = NULL`,
+       errors = excluded.errors, backlog = excluded.backlog, refresh_started_at = NULL
+     WHERE excluded.read_at >= github_read.read_at`,
   ).bind(read.readAt, JSON.stringify({ items: read.items, backlogRepos: read.backlogRepos }), JSON.stringify(read.facts),
     JSON.stringify(read.errors), JSON.stringify(read.backlog)).run();
 }

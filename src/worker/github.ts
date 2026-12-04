@@ -332,7 +332,8 @@ export async function fetchFacts(
     take(first);
 
     // Only so many PRs can be compared with their base. PRs from forks are skipped, since their branches aren't in this repo.
-    // The open PRs all come from the first pass, so the comparison runs alongside the second.
+    // The comparison runs alongside the second pass, so it covers the open PRs of the first: a listed PR past the
+    // first page of open PRs isn't compared. A repo with that many open PRs uses up MAX_COMPARE_CALLS anyway.
     const open = [...pending.values()].filter((p) => p.facts.kind === 'pr' && p.facts.closedAt === null && !p.fromFork);
     const toCheck = open.slice(0, MAX_COMPARE_CALLS);
     const leftOver = first.flatMap((b) => b.repos).filter((r) => r.prsToRead.length > 0).map((r) => ({ name: r.name, listed: r.prsToRead }));

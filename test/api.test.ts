@@ -391,6 +391,44 @@ describe('the API', () => {
       await finishBehind();
     });
 
+    it('does not let a slow fresh read replace one begun after it', async () => {
+      await seeded();
+      await load();
+      await finishBehind();
+      let release = () => {};
+      h.hold = new Promise((r) => { release = r; });
+      h.at = later(120_000);
+      await load();
+      h.hold = null;
+      h.items = [facts({ number: 5, title: 'Later read' })];
+      h.at = later(151_000);
+      await load();
+      await h.waiting[1];
+      h.items = [facts({ number: 5, title: 'Slow read' })];
+      release();
+      await finishBehind();
+      const { page } = await load();
+      assert.equal(page.everything[0]?.title, 'Later read');
+      assert.equal(page.github.readAt, later(151_000).toISOString());
+    });
+
+    it('sets labels from the records as they are once GitHub has answered, not as they were when the read began', async () => {
+      await seeded();
+      await load();
+      await finishBehind();
+      h.labelCalls.length = 0;
+      let release = () => {};
+      h.hold = new Promise((r) => { release = r; });
+      h.at = later(120_000);
+      await load();
+      // The status is written straight to the database, since the status route would wait on the held GitHub read.
+      await setStatus(h.db, { repo: 'o/r', n: 5 }, { gate: 'implementation', state: 'parked', ask: 'Waiting on a deploy', questions: [], toTest: null, reason: null, noDesign: false, headSha: null, isPr: true, issue: null, replaces: null }, NOW_ISO);
+      release();
+      await finishBehind();
+      assert.equal(h.labelCalls.length, 1);
+      assert.ok(h.labelCalls[0]!.add.includes('parked'));
+    });
+
     it('reads fresh behind a young kept read that misses an item asked for now', async () => {
       await seeded();
       await load();
