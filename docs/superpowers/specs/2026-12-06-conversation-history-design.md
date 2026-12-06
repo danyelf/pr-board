@@ -54,7 +54,7 @@ Each `status` log row gains the fields the `work` row would otherwise overwrite:
 The history page is a list of entries in time order, built from the log and the answer table of the record:
 
 - **Claude said:** each `status` row: when, gate and state, ask, questions with choices (the default marked), testing notes, reason for a move back, and "replaces PR #N" when set.
-- **Danyel answered:** each answer: when, the approval if any, each choice shown as "question text → choice", and the note. The question text comes from the latest `status` row at or before the answer's time whose new version equals the answer's version. (Claude's call: several status rows can share a version, so matching on version alone isn't enough.)
+- **Danyel answered:** each answer: when, the approval if any, each choice shown as "question text → choice", and the note. The question text comes from the `status` row whose new version equals the answer's version. Every status raises the version by one, and an answer carries the version it answered, so the match is exact.
 - **Other events**, shown smaller: claims by a session or the Mac service, give-ups, "started again", and the end (merged or closed).
 
 A "round" heading groups a status with the answers that followed it, labelled by gate and date.
@@ -71,7 +71,7 @@ An answer whose question text wasn't saved (older than this change) shows "quest
 
 ### The link on the card
 
-Each card gets a "History (N rounds)" link that opens the history page.
+Each card with a record gets a "History" link, beside its PR and Issue links, that opens the history page. (Claude's call: no round count on the link, since the card doesn't hold one and counting would mean reading the log for every card.)
 
 ### The comment on GitHub at the end
 
