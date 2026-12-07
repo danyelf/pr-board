@@ -82,7 +82,9 @@ function strip(doc: Document, c: CardView): HTMLElement {
 function header(doc: Document, c: CardView, now: Date): HTMLElement {
   const wait = c.waitingSince ? age(c.waitingSince, now) : '';
   return el(doc, 'header', { class: 'card-head' },
-    el(doc, 'span', { class: 'title' }, link(doc, c.url, `#${c.number} ${c.title}`), ' ', el(doc, 'span', { class: 'repo' }, c.repo)),
+    el(doc, 'span', { class: 'title' }, link(doc, c.url, `#${c.number} ${c.title}`), ' ', el(doc, 'span', { class: 'repo' }, c.repo),
+      c.version !== null ? ' ' : null,
+      c.version !== null ? link(doc, historyPath(c.repo, c.number), 'History', 'history') : null),
     hasCurrentBox(c)
       ? el(doc, 'span', { class: 'age' }, wait)
       : el(doc, 'span', { class: `tag tone-${c.tone}` }, c.tag, wait ? ` · ${wait}` : ''),
@@ -95,7 +97,6 @@ function links(doc: Document, c: CardView): HTMLElement | null {
   if (c.links.pr && c.kind !== 'pr') items.push(link(doc, c.links.pr, 'PR'));
   if (c.links.issue) items.push(link(doc, c.links.issue, 'Issue'));
   if (c.links.preview) items.push(link(doc, c.links.preview, 'Preview'));
-  if (c.version !== null) items.push(link(doc, historyPath(c.repo, c.number), 'History'));
   return items.length > 0 ? el(doc, 'span', { class: 'links' }, ...items) : null;
 }
 

@@ -482,4 +482,16 @@ describe('a card with a history', () => {
     expect(a).toBeDefined();
     expect(textOf(a!)).toBe('History');
   });
+
+  it('puts the history link in the title line, after the repo', () => {
+    const { doc } = fakeDoc();
+    const node = drawCard(doc, card(), initialForm(card()), { send: () => {}, changed: () => {}, reload: () => {}, startAgain: () => {}, rebase: () => {} }, new Date('2026-11-20T12:00:00.000Z')) as unknown as FakeElement;
+    const title = walk(node).find((e) => e.attrs.class === 'title')!;
+    const inTitle = walk(title);
+    const repo = inTitle.findIndex((e) => e.attrs.class === 'repo');
+    const history = inTitle.findIndex((e) => e.tag === 'a' && e.attrs.href === '/history/o/r/5');
+    expect(repo).toBeGreaterThan(-1);
+    expect(history).toBeGreaterThan(repo);
+    expect(walk(node).filter((e) => e.tag === 'a' && e.attrs.href === '/history/o/r/5')).toHaveLength(1);
+  });
 });

@@ -81,6 +81,7 @@ section h2 { font-size: 15px; font-weight: 600; color: var(--muted); margin: 18p
 .card-head .title a { text-decoration: none; }
 .card-head .title a:hover { text-decoration: underline; }
 .card-head .repo { color: var(--muted); font-weight: normal; font-size: 13px; }
+.card-head .title a.history { font-weight: normal; font-size: 13px; margin-left: 4px; text-decoration: underline; }
 
 .tag { font-size: 13px; font-weight: 600; padding: 1px 9px; border-radius: 999px; }
 .tone-owner { background: var(--owner-bg); color: var(--owner); }
