@@ -23,7 +23,7 @@ const quiet = (s: string) => s
   .replace(/@/g, '@​')
   .replace(/#(?=\d)/g, '#​')
   .replace(/\b(GH-)(?=\d)/gi, '$1​')
-  .replace(/github\.com/gi, 'github​.com')
+  .replace(/(github)(\.com)/gi, '$1​$2')
   .replace(/\r\n|\r|\n/g, ' ');
 
 const rounds = (n: number) => `${n} ${n === 1 ? 'round' : 'rounds'}`;

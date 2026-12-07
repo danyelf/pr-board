@@ -108,6 +108,7 @@ describe('commentBody', () => {
       expect(body).not.toMatch(/GH-\d/);
       expect(body).not.toContain('github.com/o/r');
       expect(body).toContain('same as GH-​41');
+      expect(said('on GitHub.com')).toContain('on GitHub​.com');
     });
 
     it('keeps a two-line note on its own bullet', () => {

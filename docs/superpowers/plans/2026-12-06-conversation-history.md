@@ -4,7 +4,7 @@
 
 **Goal:** Every piece of work gets a history page showing what Claude asked and what the owner answered, round by round, and one GitHub comment holding that exchange when the work ends.
 
-**Architecture:** Each `status` log row starts saving the questions, testing notes and reason. A pure builder (`src/shared/history.ts`) turns a record's log rows and answers into a list of entries; the history page (`/history/<owner>/<repo>/<n>`, its own page bundle) and the closing comment (`src/shared/history-comment.ts`) are both drawn from that list. The board's page load, which already ends merged or closed records, also posts or edits the closing comment.
+**Architecture:** Each `status` log row starts saving the questions, testing notes and reason. A pure builder (`src/shared/history.ts`) turns a record's log rows and answers into a list of entries; the history page (`/history/<owner>/<repo>/<n>`, its own page bundle) and the closing comment (`src/worker/history-comment.ts`) are both drawn from that list. The board's page load, which already ends merged or closed records, also posts or edits the closing comment.
 
 **Tech Stack:** Cloudflare Worker + D1, TypeScript run directly by Node 24, vitest, esbuild for the page.
 
@@ -176,7 +176,7 @@ Rules:
 ### Task 5: The closing comment's text
 
 **Files:**
-- Create: `src/shared/history-comment.ts`
+- Create: `src/worker/history-comment.ts`
 - Test: `test/history-comment.test.ts`
 
 **Interfaces:**
@@ -233,5 +233,5 @@ Follow CLAUDE.md's "Testing a change yourself".
 - [ ] **Step 1:** Scratch board: `mktemp -d /tmp/pr-board-test.XXXX`; `.dev.vars` in the worktree with `GITHUB_TOKEN=dummy` and `ALLOW_LOCAL=1`; apply migrations; load `test/fixtures/seed.sql`; start `pnpm dev --persist-to <scratch>` in the background and read its port.
 - [ ] **Step 2:** Give PR 573 a history: with `wrangler d1 execute … --command`, insert `status` log rows that hold questions (as Task 1 writes them) and an answer row with a note, plus one older status row without questions.
 - [ ] **Step 3:** Headless Chrome screenshots of `/` (the card's History link) and `/history/<repo>/573` (both the matched question and the "Question N" fallback, and the notice). Check by eye; save the PNGs for the PR.
-- [ ] **Step 4:** Print one `commentBody` for that record (a small script under the scratchpad that imports `src/shared/history-comment.ts`; run with `node`) and read it.
+- [ ] **Step 4:** Print one `commentBody` for that record (a small script under the scratchpad that imports `src/worker/history-comment.ts`; run with `node`) and read it.
 - [ ] **Step 5:** Write the **Tested** section in the PR description with the screenshots, and under "Not checked": posting the real comment (the dummy token can't, and a real post would write to GitHub).
