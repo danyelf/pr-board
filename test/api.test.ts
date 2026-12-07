@@ -204,6 +204,37 @@ describe('the API', () => {
     });
   });
 
+  describe('/api/history', () => {
+    it('returns the item with its records, rounds and entries', async () => {
+      const rec = await seedPaused(h);
+      await call(h, 'owner', 'POST', '/api/answer', { repo: 'o/r', number: 5, version: rec.version, choices: { '1': 'grey' }, approval: null, note: 'hi' });
+      const res = await call(h, 'owner', 'GET', '/api/history?repo=o/r&number=5');
+      assert.equal(res.status, 200);
+      const body = (await res.json()) as { repo: string; number: number; title: string | null; url: string; records: { rounds: { entries: { kind: string }[] }[] }[] };
+      assert.equal(body.repo, 'o/r');
+      assert.equal(body.number, 5);
+      assert.equal(body.title, 'Item 5');
+      const kinds = body.records[0]!.rounds[0]!.entries.map((e) => e.kind);
+      assert.ok(kinds.includes('status'));
+      assert.ok(kinds.includes('answer'));
+    });
+    it('leaves the title empty when GitHub cannot be read, and links to the issue address', async () => {
+      await seedPaused(h);
+      h.items = [];
+      const body = (await (await call(h, 'owner', 'GET', '/api/history?repo=o/r&number=5')).json()) as { title: string | null; url: string };
+      assert.equal(body.title, null);
+      assert.equal(body.url, 'https://github.com/o/r/issues/5');
+    });
+    it('answers 404 for an item the board never had', async () => {
+      const res = await call(h, 'owner', 'GET', '/api/history?repo=o/r&number=99');
+      assert.equal(res.status, 404);
+      assert.deepEqual(await res.json(), { error: 'o/r#99 has no history on the board' });
+    });
+    it('is for the owner only', async () => {
+      assert.equal((await call(h, 'claude', 'GET', '/api/history?repo=o/r&number=5')).status, 403);
+    });
+  });
+
   describe('/api/answer', () => {
     it('stores an answer and returns the fresh card', async () => {
       const rec = await seedPaused(h);

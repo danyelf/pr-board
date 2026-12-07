@@ -24,6 +24,18 @@ export interface RecordHistoryView {
   olderQuestionsLost: boolean;
 }
 
+/** What `GET /api/history` answers: the item, and each time the board worked on it, newest first. */
+export interface HistoryPage {
+  repo: string;
+  number: number;
+  title: string | null;
+  url: string;
+  records: RecordHistoryView[];
+}
+
+/** The page that shows an item's history. */
+export const historyPath = (repo: string, n: number) => `/history/${repo}/${n}`;
+
 interface Stamp { gate: Gate; state: State; version: number }
 
 type Item =

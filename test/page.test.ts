@@ -7,6 +7,8 @@ import { drawBacklog, drawProposal, drawSessions, initialProposalForm } from '..
 import { drawCard, statusText } from '../src/page/draw.ts';
 import type { ProposalCard } from '../src/shared/backlog-view.ts';
 import { el } from '../src/page/el.ts';
+import { drawHistory } from '../src/page/history-draw.ts';
+import type { HistoryEntry, HistoryPage } from '../src/shared/history.ts';
 import { afterRefusal, formProblem, initialForm, offersQuestions, toAnswer } from '../src/page/form.ts';
 import { plan } from '../src/page/merge.ts';
 import type { BoardView, CardView } from '../src/shared/view.ts';
@@ -400,5 +402,48 @@ describe('the status line', () => {
   it('says the page could not refresh, whatever the facts', () => {
     expect(statusText(true, new Date('2026-12-03T10:41:00'), { readAt: at(3), refreshing: true }, now)).toBe("Couldn't refresh; last updated 10:41");
     expect(statusText(true, null, null, now)).toBe("Couldn't refresh; last updated never");
+  });
+});
+
+describe('drawHistory', () => {
+  const page = (): HistoryPage => ({
+    repo: 'o/r', number: 5, title: 'Item 5', url: 'https://github.com/o/r/pull/5',
+    records: [{
+      repo: 'o/r', number: 5, startedAt: '2026-12-01T10:00:00.000Z', endedAt: null, endedHow: null, olderQuestionsLost: true,
+      rounds: [{
+        gate: 'implementation', at: '2026-12-01T10:00:00.000Z',
+        entries: [
+          { kind: 'answer', at: '2026-12-01T11:00:00.000Z', approval: null, note: '<b>bold</b> @sam', rebase: false, picks: [
+            { n: 2, question: null, choice: 'yes', defaultChoice: null, tookDefault: null },
+            { n: 1, question: 'Show the Hebrew?', choice: 'yes', defaultChoice: 'yes', tookDefault: true },
+          ] } satisfies HistoryEntry,
+        ],
+      }],
+    }],
+  });
+
+  it('shows a note as text, never as markup', () => {
+    const { doc } = fakeDoc();
+    const node = drawHistory(doc, page()) as unknown as FakeElement;
+    expect(textOf(node)).toContain('<b>bold</b> @sam');
+    expect(walk(node).some((e) => e.tag === 'b')).toBe(false);
+  });
+
+  it('words a pick whose question is lost, and one that took the default', () => {
+    const { doc } = fakeDoc();
+    const text = textOf(drawHistory(doc, page()) as unknown as FakeElement);
+    expect(text).toContain('Question 2 → yes');
+    expect(text).toContain('Show the Hebrew? → yes (the default)');
+    expect(text).toContain("Questions from before this page existed weren't saved; only the answers to them are shown.");
+  });
+});
+
+describe('a card with a history', () => {
+  it('links to the history page', () => {
+    const { doc } = fakeDoc();
+    const node = drawCard(doc, card(), initialForm(card()), { send: () => {}, changed: () => {}, reload: () => {}, startAgain: () => {}, rebase: () => {} }, new Date('2026-11-20T12:00:00.000Z')) as unknown as FakeElement;
+    const a = walk(node).find((e) => e.tag === 'a' && e.attrs.href === '/history/o/r/5');
+    expect(a).toBeDefined();
+    expect(textOf(a!)).toBe('History');
   });
 });

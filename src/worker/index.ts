@@ -26,6 +26,10 @@ const SHELL = `<!doctype html>
 </html>
 `;
 
+const HISTORY_SHELL = SHELL.replace('<title>PR Board</title>', '<title>PR Board history</title>').replace('/app.js', '/history.js');
+
+const HISTORY_PATH = /^\/history\/[^/]+\/[^/]+\/\d+$/;
+
 function withHeaders(res: Response, contentType?: string): Response {
   const headers = new Headers(res.headers);
   if (contentType) headers.set('Content-Type', contentType);
@@ -101,6 +105,10 @@ export function makeHandler(deps: Deps = {}): Handler {
         if (req.method !== 'GET') return withHeaders(new Response('Method not allowed', { status: 405 }));
         // The shell holds no data; the board itself is read through the API.
         return withHeaders(new Response(SHELL), 'text/html; charset=utf-8');
+      }
+      if (HISTORY_PATH.test(url.pathname)) {
+        if (req.method !== 'GET') return withHeaders(new Response('Method not allowed', { status: 405 }));
+        return withHeaders(new Response(HISTORY_SHELL), 'text/html; charset=utf-8');
       }
       if (url.pathname.startsWith('/api/')) {
         const who = await caller(req, env, deps.getKey);

@@ -2,6 +2,7 @@
 // (the service token) write statuses and handle claims. Everything is JSON.
 import { buildBacklog, type BoardPage } from '../shared/backlog-view.ts';
 import type { Facts } from '../shared/facts.ts';
+import { buildHistory, type HistoryPage } from '../shared/history.ts';
 import { buildView, type BoardView, type CardView } from '../shared/view.ts';
 import { GATES, STATES, Refused, itemKey, recordNumber, type AnswerInput, type SetInput, type StatusInput, type WorkRecord } from '../shared/work.ts';
 import type { Caller, Env } from './access.ts';
@@ -10,7 +11,7 @@ import { BACKLOG_CLAUDE_GET, BACKLOG_CLAUDE_POST, BACKLOG_OWNER_POST, handleBack
 import { endPickup, lastLook, openPickups, pageProposals } from './backlog-store.ts';
 import type { setLabels } from './github.ts';
 import { keepErrors, keepRead, keptRead, startRefresh, type BacklogRead, type GithubRead } from './github-read-store.ts';
-import { addAnswer, answersFor, claim, confirm, endWork, findWork, giveUp, importWork, openWork, serviceClaims, setStatus, startAgain, unclaim, unclaimedAnswers, unclaimedOlderThan, type ItemRef } from './store.ts';
+import { addAnswer, answersFor, claim, confirm, endWork, findWork, giveUp, historyFor, importWork, openWork, serviceClaims, setStatus, startAgain, unclaim, unclaimedAnswers, unclaimedOlderThan, type ItemRef } from './store.ts';
 import { message } from '../shared/helpers.ts';
 
 export type { BoardPage };
@@ -342,7 +343,7 @@ export async function handleApi(req: Request, env: Env, who: Caller, deps: ApiDe
   const get = req.method === 'GET';
   const post = req.method === 'POST';
 
-  const OWNER_GET = ['/api/board'];
+  const OWNER_GET = ['/api/board', '/api/history'];
   const OWNER_POST = ['/api/answer', '/api/start-again', ...BACKLOG_OWNER_POST];
   const CLAUDE_GET = ['/api/work', '/api/service-claims', ...BACKLOG_CLAUDE_GET];
   const CLAUDE_POST = ['/api/status', '/api/ok', '/api/unclaimed', '/api/claim', '/api/unclaim', '/api/gave-up', '/api/import', ...BACKLOG_CLAUDE_POST];
@@ -378,6 +379,21 @@ export async function handleApi(req: Request, env: Env, who: Caller, deps: ApiDe
       const record = await findWork(env.DB, { repo, n });
       if (!record) return json({ error: `${repo}#${n} is not open on the board` }, 404);
       return json({ record, answers: await answersFor(env.DB, record.id) });
+    }
+    if (path === '/api/history') {
+      const n = Number(url.searchParams.get('number'));
+      const repo = url.searchParams.get('repo');
+      if (!repo || !Number.isInteger(n) || n < 1) throw new BadRequest('Give ?repo= and ?number=');
+      const ref = { repo, n };
+      const found = await historyFor(env.DB, ref);
+      if (found.length === 0) return json({ error: `${repo}#${n} has no history on the board` }, 404);
+      const got = await deps.facts(env, [], [ref]);
+      const f = got.facts.find((x) => x.repo === repo && x.number === n);
+      const page: HistoryPage = {
+        repo, number: n, title: f?.title ?? null, url: f?.url ?? `https://github.com/${repo}/issues/${n}`,
+        records: found.map(buildHistory),
+      };
+      return json(page);
     }
     if (path === '/api/service-claims') return json(await serviceClaims(env.DB));
 

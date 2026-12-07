@@ -10,7 +10,7 @@
   "scripts": {
     "test": "vitest run",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.page.json",
-    "build:page": "esbuild src/page/main.ts --bundle --format=esm --target=es2022 --outfile=dist/page/app.js && cp src/page/app.css dist/page/app.css",
+    "build:page": "esbuild src/page/main.ts --bundle --format=esm --target=es2022 --outfile=dist/page/app.js && esbuild src/page/history.ts --bundle --format=esm --target=es2022 --outfile=dist/page/history.js && cp src/page/app.css dist/page/app.css",
     "dev": "wrangler dev --infer-origin-from-routes=false"
   },
   "devDependencies": {

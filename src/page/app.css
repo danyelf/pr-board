@@ -149,3 +149,19 @@ button.small { padding: 3px 10px; font-size: 13px; border-radius: 6px; border: 1
 .stuck-line { margin: 6px 0; font-size: 14px; }
 .stuck-line .confirm button { margin-left: 4px; }
 .rebase-line { margin: 6px 0; font-size: 14px; }
+
+/* The history page: Claude's statuses have a blue bar, the owner's answers an amber one, events are small and muted. */
+.history-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 16px; align-items: baseline; margin-bottom: 12px; }
+.history-head .title { font-weight: 600; }
+.history-head .title a { text-decoration: none; }
+.history-head .repo { color: var(--muted); font-weight: normal; font-size: 13px; }
+.history .record { margin: 20px 0; }
+.history h2 { font-size: 18px; margin: 0 0 8px; }
+.history h3 { font-size: 14px; color: var(--muted); margin: 14px 0 6px; }
+.history .said, .history .reply { background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 6px 12px; margin: 6px 0; font-size: 14px; }
+.history .said { border-left: 4px solid var(--claude); }
+.history .reply { border-left: 4px solid var(--owner); }
+.history .said p, .history .reply p { margin: 4px 0; }
+.history .said ul, .history .reply ul { margin: 4px 0; padding-left: 20px; }
+.history .when { color: var(--muted); font-size: 12px; }
+.history .event { color: var(--muted); font-size: 12px; margin: 4px 0; }

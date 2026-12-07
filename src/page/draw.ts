@@ -1,6 +1,7 @@
 // Cards, gate strips and sections, drawn from the board's JSON. Every element comes from `el`, so text
 // from GitHub or from Claude is always shown as text.
 import type { GithubAge } from '../shared/backlog-view.ts';
+import { historyPath } from '../shared/history.ts';
 import { NOTE_MAX } from '../shared/names.ts';
 import { NEEDS_CHANGES_PLACEHOLDER, OTHER_PLACEHOLDER, type CardView } from '../shared/view.ts';
 import { GATE_SHORT_NAMES, noteNeed } from '../shared/work.ts';
@@ -94,6 +95,7 @@ function links(doc: Document, c: CardView): HTMLElement | null {
   if (c.links.pr && c.kind !== 'pr') items.push(link(doc, c.links.pr, 'PR'));
   if (c.links.issue) items.push(link(doc, c.links.issue, 'Issue'));
   if (c.links.preview) items.push(link(doc, c.links.preview, 'Preview'));
+  if (c.version !== null) items.push(link(doc, historyPath(c.repo, c.number), 'History'));
   return items.length > 0 ? el(doc, 'span', { class: 'links' }, ...items) : null;
 }
 
