@@ -2,10 +2,11 @@
 // Every write is one `db.batch`, which D1 runs as a single transaction. Statements in a batch can't read each
 // other's results from JavaScript, so a statement that must depend on an earlier one asks the database itself
 // (a `WHERE EXISTS` over what the earlier statement wrote).
+import type { HistorySource } from '../shared/history.ts';
 import { GAVE_UP_ASK, SERVICE_WORKING_ASK, START_AGAIN_ASK, WORKING_ASK } from '../shared/names.ts';
 import {
-  APPROVAL_CHOICES, Refused, applySet, checkAnswer, itemKey, turnOf, type AnswerInput, type AnswerRow, type Found, type RecordFields, type State,
-  type StatusInput, type WorkRecord,
+  APPROVAL_CHOICES, Refused, applySet, checkAnswer, itemKey, movesBack, turnOf, type Actor, type AnswerInput, type AnswerRow, type Found, type RecordFields, type State,
+  type Stamp, type StatusInput, type WorkRecord,
 } from '../shared/work.ts';
 
 /** The part of D1Database the store uses. */
@@ -24,7 +25,6 @@ export interface ItemRef {
   repo: string;
   n: number;
 }
-type Actor = 'status' | 'answer' | 'claim' | 'service' | 'switch-over' | 'start-again';
 
 interface WorkRow {
   id: number;
@@ -168,7 +168,7 @@ function insertRecord(db: Db, repo: string, issue: number | null, pr: number | n
     );
 }
 
-const summary = (r: Pick<WorkRecord, 'gate' | 'state' | 'version'>) => ({ gate: r.gate, state: r.state, version: r.version });
+const summary = (r: Stamp): Stamp => ({ gate: r.gate, state: r.state, version: r.version });
 
 /** A picked-up issue is done once a status names it: its record's card takes over from the pick-up's. */
 function pickupStarted(db: Db, repo: string, issue: number | null, now: string): Stmt[] {
@@ -206,7 +206,7 @@ export async function setStatus(
     const pr = input.isPr ? ref.n : null;
     const results = (await db.batch([
       insertRecord(db, ref.repo, issue, pr, f, now),
-      logStmt(db, 'last', now, 'status', { from: null, to: summary(f), ask: f.ask, questions: f.questions, toTest: f.toTest, backReason: f.backReason, issue, pr }, '1', []),
+      logStmt(db, 'last', now, 'status', { from: null, to: summary(f), ask: f.ask, questions: f.questions, toTest: f.toTest, issue, pr }, '1', []),
       ...pickupStarted(db, ref.repo, issue, now),
     ])) as Written[];
     return { record: await recordById(db, results[0]!.results[0]!.id), handedOver };
@@ -230,7 +230,7 @@ export async function setStatus(
         JSON.stringify(f.approved), JSON.stringify(f.rounds), f.prepSha, f.version, f.turnSince, f.writtenAt, prev.id, prev.version,
         JSON.stringify(prev.approved),
       ),
-    logStmt(db, prev.id, now, 'status', { from: summary(prev), to: summary(f), ask: f.ask, questions: f.questions, toTest: f.toTest, backReason: f.backReason, issue, pr, replaces: input.replaces, ...(reopens ? { reopened: true } : {}) }, STILL_OPEN_AT, [prev.id, f.version]),
+    logStmt(db, prev.id, now, 'status', { from: summary(prev), to: summary(f), ask: f.ask, questions: f.questions, toTest: f.toTest, backReason: movesBack(prev, f.gate) ? f.backReason : null, issue, pr, replaces: input.replaces, ...(reopens ? { reopened: true } : {}) }, STILL_OPEN_AT, [prev.id, f.version]),
     ...pickupStarted(db, ref.repo, issue, now),
   ])) as Written[];
   if (results[0]!.results.length === 0) throw new Refused('This work changed while the status was being written. Try again.');
@@ -537,37 +537,35 @@ export async function importWork(
   return recordById(db, results[0]!.results[0]!.id);
 }
 
-export interface LogEntry {
-  at: string;
-  actor: string;
-  change: Record<string, unknown>;
-}
-
-export interface RecordHistory {
-  record: WorkRecord;
-  log: LogEntry[];
-  answers: AnswerRow[];
+/** One record with all its log rows and all its answers. */
+async function sourceOf(db: Db, row: WorkRow): Promise<HistorySource> {
+  const log = (await db.prepare('SELECT at, actor, change FROM log WHERE work_id = ? ORDER BY id').bind(row.id).all<{ at: string; actor: Actor; change: string }>()).results;
+  const answers = (await db.prepare('SELECT * FROM answer WHERE work_id = ? ORDER BY id').bind(row.id).all<AnswerDbRow>()).results;
+  return {
+    record: toRecord(row),
+    log: log.map((l) => ({ at: l.at, actor: l.actor, change: JSON.parse(l.change) })),
+    answers: answers.map(toAnswer),
+  };
 }
 
 /** Every record of a PR or issue, open or ended, newest first, each with all its log rows and all its answers. */
-export async function historyFor(db: Db, ref: ItemRef): Promise<RecordHistory[]> {
-  // A replacing PR rewrites the record's pr, so a record is also found by a number its status log once named.
+export async function historyFor(db: Db, ref: ItemRef): Promise<HistorySource[]> {
+  // A replacing PR rewrites the record's pr, and a reopened record can lose its issue, so a record is also found by
+  // a number its status log once named.
   const rows = (await db.prepare(
     `SELECT * FROM work WHERE repo = ? AND (pr = ? OR issue = ? OR id IN (
-       SELECT work_id FROM log WHERE json_extract(change, '$.pr') = ? OR json_extract(change, '$.replaces') = ?
+       SELECT work_id FROM log WHERE json_extract(change, '$.pr') = ? OR json_extract(change, '$.issue') = ? OR json_extract(change, '$.replaces') = ?
      )) ORDER BY id DESC`,
-  ).bind(ref.repo, ref.n, ref.n, ref.n, ref.n).all<WorkRow>()).results;
-  const out: RecordHistory[] = [];
-  for (const row of rows) {
-    const log = (await db.prepare('SELECT at, actor, change FROM log WHERE work_id = ? ORDER BY id').bind(row.id).all<{ at: string; actor: string; change: string }>()).results;
-    const answers = (await db.prepare('SELECT * FROM answer WHERE work_id = ? ORDER BY id').bind(row.id).all<AnswerDbRow>()).results;
-    out.push({
-      record: toRecord(row),
-      log: log.map((l) => ({ at: l.at, actor: l.actor, change: JSON.parse(l.change) })),
-      answers: answers.map(toAnswer),
-    });
-  }
+  ).bind(ref.repo, ref.n, ref.n, ref.n, ref.n, ref.n).all<WorkRow>()).results;
+  const out: HistorySource[] = [];
+  for (const row of rows) out.push(await sourceOf(db, row));
   return out;
+}
+
+/** One record's history, by its id; null when there is no such record. */
+export async function historyOfRecord(db: Db, workId: number): Promise<HistorySource | null> {
+  const row = await db.prepare('SELECT * FROM work WHERE id = ?').bind(workId).first<WorkRow>();
+  return row ? sourceOf(db, row) : null;
 }
 
 export interface CommentDue {

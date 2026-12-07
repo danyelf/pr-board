@@ -91,6 +91,17 @@ export type RecordFields = Omit<WorkRecord, 'id' | 'repo' | 'issue' | 'pr' | 'st
 /** A new status as the board takes it: the status itself, the issue it belongs to, and the PR it replaces. */
 export type StatusInput = SetInput & { issue: number | null; replaces: number | null };
 
+/** Who wrote a row of a record's log. */
+export type Actor = 'status' | 'answer' | 'claim' | 'service' | 'switch-over' | 'start-again';
+
+/** Where a record stood, as its log writes it before and after a status. */
+export type Stamp = Pick<WorkRecord, 'gate' | 'state' | 'version'>;
+
+/** A status moves the work back when its gate comes before the gate the record was in. */
+export function movesBack(prev: Pick<WorkRecord, 'gate'> | null, gate: Gate): boolean {
+  return prev !== null && GATES.indexOf(gate) < GATES.indexOf(prev.gate);
+}
+
 /** A record on the board and some of its answers, as the board's routes return them. */
 export interface Found { record: WorkRecord; answers: AnswerRow[] }
 
@@ -195,7 +206,7 @@ export function applySet(
   const approved = { ...(prev?.approved ?? {}) };
   let backReason = prev?.backReason ?? null;
 
-  if (prev && target < GATES.indexOf(prev.gate)) {
+  if (prev && movesBack(prev, input.gate)) {
     if (!input.reason?.trim()) throw new Refused(`Going back to ${GATE_NAMES[input.gate]} needs a reason`);
     for (const g of ['design', 'implementation'] as const) if (GATES.indexOf(g) >= target) delete approved[g];
     backReason = input.reason;

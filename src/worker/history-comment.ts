@@ -1,7 +1,7 @@
-// The one archival comment posted on GitHub when a piece of work ends, drawn from its history.
-import { BOARD_URL, OWNER_NAME } from './config.ts';
-import { GATE_NAMES } from './work.ts';
-import { historyPath, type HistoryEntry, type RecordHistoryView } from './history.ts';
+// The one comment posted on GitHub when a piece of work ends, drawn from its history.
+import { BOARD_URL, OWNER_NAME } from '../shared/config.ts';
+import { GATE_NAMES } from '../shared/work.ts';
+import { historyPath, pickQuestion, type HistoryEntry, type RecordHistoryView } from '../shared/history.ts';
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
@@ -13,14 +13,17 @@ function shortDate(iso: string): string {
 
 /**
  * Text that came from Claude or the owner is shown as plain words on one line. It must not notify anyone, so every @
- * gets a zero-width space after it; nor point at another item, so a # before a digit gets one too. `&`, `<` and `>`
- * are escaped so an HTML comment can't hide the rest and a tag can't render, and line breaks become spaces so a note
+ * gets a zero-width space after it; nor point at another item, so a # or GH- before a digit gets one too, and so does
+ * github.com, which GitHub would otherwise turn into a link that marks the item linked to. `&`, `<` and `>` are
+ * escaped so an HTML comment can't hide the rest and a tag can't render, and line breaks become spaces so a note
  * can't end its bullet or start a heading.
  */
 const quiet = (s: string) => s
   .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
   .replace(/@/g, '@​')
   .replace(/#(?=\d)/g, '#​')
+  .replace(/\b(GH-)(?=\d)/gi, '$1​')
+  .replace(/github\.com/gi, 'github​.com')
   .replace(/\r\n|\r|\n/g, ' ');
 
 const rounds = (n: number) => `${n} ${n === 1 ? 'round' : 'rounds'}`;
@@ -35,7 +38,7 @@ function lines(entry: HistoryEntry): string[] {
   if (entry.kind === 'answer') {
     const out = entry.picks.map((p) => {
       const how = p.tookDefault === null ? '' : p.tookDefault ? ' (the default)' : ` (the default was ${quiet(p.defaultChoice ?? '')})`;
-      return `- ${p.question === null ? `Question ${p.n}` : quiet(p.question)} → **${quiet(p.choice)}**${how}`;
+      return `- ${quiet(pickQuestion(p))} → **${quiet(p.choice)}**${how}`;
     });
     if (entry.approval) out.push(`- → **${quiet(entry.approval)}**`);
     if (entry.note) out.push(`- ${OWNER_NAME}'s note: "${quiet(entry.note)}"`);

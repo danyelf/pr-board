@@ -394,6 +394,15 @@ describe('the API', () => {
     }
     const failure = "Couldn't post the closing comment on o/r#5: GitHub said 502 Bad Gateway";
 
+    it('still shows the board when the database has not had the history migration yet', async () => {
+      await seedMerged();
+      await h.db.prepare('DROP TABLE history_start').run();
+      const res = await call(h, 'owner', 'GET', '/api/board');
+      assert.equal(res.status, 200);
+      await settle();
+      assert.equal(h.posted.length, 0);
+    });
+
     it('keeps a failed post claimed for ten minutes, shows why on the board, then tries again', async () => {
       await seedMerged();
       h.postFails = new Error('GitHub said 502 Bad Gateway');

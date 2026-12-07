@@ -4,6 +4,7 @@ import { handleApi, type ApiDeps, type FactsResult } from './api.ts';
 import { editComment, fetchBacklogIssues, fetchFacts, postComment, setLabels } from './github.ts';
 import type { ItemRef } from './store.ts';
 import { message } from '../shared/helpers.ts';
+import { parseHistoryPath } from '../shared/history.ts';
 import { recordNumber, type WorkRecord } from '../shared/work.ts';
 
 export type { Env } from './access.ts';
@@ -11,14 +12,15 @@ export type { Env } from './access.ts';
 // Scripts and styles only from the Worker's own address, requests only back to it, images from the web (screenshots), nothing framed.
 const POLICY = "default-src 'none'; script-src 'self'; connect-src 'self'; img-src https:; style-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
-const SHELL = `<!doctype html>
+/** The HTML of a page; its script draws everything. */
+const shell = (title: string, script: string) => `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>PR Board</title>
+<title>${title}</title>
 <link rel="stylesheet" href="/app.css">
-<script type="module" src="/app.js"></script>
+<script type="module" src="${script}"></script>
 </head>
 <body>
 <main id="board">Loading…</main>
@@ -26,9 +28,8 @@ const SHELL = `<!doctype html>
 </html>
 `;
 
-const HISTORY_SHELL = SHELL.replace('<title>PR Board</title>', '<title>PR Board history</title>').replace('/app.js', '/history.js');
-
-const HISTORY_PATH = /^\/history\/[^/]+\/[^/]+\/\d+$/;
+const SHELL = shell('PR Board', '/app.js');
+const HISTORY_SHELL = shell('PR Board history', '/history.js');
 
 function withHeaders(res: Response, contentType?: string): Response {
   const headers = new Headers(res.headers);
@@ -108,7 +109,7 @@ export function makeHandler(deps: Deps = {}): Handler {
         // The shell holds no data; the board itself is read through the API.
         return withHeaders(new Response(SHELL), 'text/html; charset=utf-8');
       }
-      if (HISTORY_PATH.test(url.pathname)) {
+      if (parseHistoryPath(url.pathname)) {
         if (req.method !== 'GET') return withHeaders(new Response('Method not allowed', { status: 405 }));
         return withHeaders(new Response(HISTORY_SHELL), 'text/html; charset=utf-8');
       }

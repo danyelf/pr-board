@@ -1,18 +1,17 @@
 // The history page's entry: reads the item from the address, fetches its history and draws it.
-import type { HistoryPage } from '../shared/history.ts';
+import { parseHistoryPath, type HistoryPage } from '../shared/history.ts';
 import { el } from './el.ts';
-import { drawHistory } from './history-draw.ts';
+import { backLink, drawHistory } from './history-draw.ts';
 
 const root = document.getElementById('board')!;
 
 function say(text: string): void {
-  root.replaceChildren(el(document, 'p', { class: 'error' }, text), el(document, 'a', { href: '/' }, 'Back to the board'));
+  root.replaceChildren(el(document, 'p', { class: 'error' }, text), backLink(document));
 }
 
 async function load(): Promise<void> {
-  // The address is /history/<owner>/<repo>/<number>.
-  const [, , owner, name, number] = location.pathname.split('/');
-  const query = new URLSearchParams({ repo: `${owner}/${name}`, number: number ?? '' });
+  const item = parseHistoryPath(location.pathname);
+  const query = new URLSearchParams({ repo: item?.repo ?? '', number: String(item?.n ?? '') });
   try {
     const res = await fetch(`/api/history?${query}`, { headers: { Accept: 'application/json' } });
     if (!res.ok) {

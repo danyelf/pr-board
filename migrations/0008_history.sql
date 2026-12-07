@@ -1,4 +1,4 @@
--- The closing comment each record gets on GitHub once it ends, and since when records get one.
+-- The closing comment each ended record gets on GitHub. `history_start` is when the board began posting them.
 ALTER TABLE work ADD COLUMN comment_id INTEGER;
 -- The ended_at the posted comment covers; a reopened record that ends again differs, and its comment is edited.
 ALTER TABLE work ADD COLUMN comment_ended_at TEXT;

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { buildHistory, type HistorySource } from '../src/shared/history.ts';
-import { commentBody } from '../src/shared/history-comment.ts';
+import { buildHistory, historyPath, parseHistoryPath, type HistorySource } from '../src/shared/history.ts';
+import { commentBody } from '../src/worker/history-comment.ts';
 import type { AnswerRow, WorkRecord } from '../src/shared/work.ts';
 
 const t = (m: number) => `2026-11-20T10:${String(m).padStart(2, '0')}:00.000Z`;
@@ -19,12 +19,21 @@ function answer(over: Partial<AnswerRow>): AnswerRow {
 }
 
 function status(at: string, gate: string, state: string, version: number, extra: Record<string, unknown> = {}) {
-  return { at, actor: 'status', change: { from: null, to: { gate, state, version }, ask: 'Asking', issue: null, pr: 5, ...extra } };
+  return { at, actor: 'status' as const, change: { from: null, to: { gate, state, version }, ask: 'Asking', issue: null, pr: 5, ...extra } };
 }
 
 function source(log: HistorySource['log'], answers: AnswerRow[] = []): HistorySource {
   return { record, log, answers };
 }
+
+describe('the history page address', () => {
+  it('reads back the item historyPath wrote, and nothing else', () => {
+    expect(parseHistoryPath(historyPath('o/r', 12))).toEqual({ repo: 'o/r', n: 12 });
+    expect(parseHistoryPath('/history/o/r')).toBeNull();
+    expect(parseHistoryPath('/history/o/r/x')).toBeNull();
+    expect(parseHistoryPath('/history/o/r/12/more')).toBeNull();
+  });
+});
 
 describe('buildHistory', () => {
   it('matches an answer to the question it answered by version', () => {
@@ -77,13 +86,12 @@ describe('buildHistory', () => {
     ]);
   });
 
-  it('keeps the reason for a move back only on the status that moved back, not on the statuses after it', () => {
-    const reason = { backReason: 'The layout needs another look' };
+  it('shows the reason for a move back on the status that moved back', () => {
     const view = buildHistory(source([
-      { at: t(1), actor: 'status', change: { from: null, to: { gate: 'implementation', state: 'working', version: 1 }, ask: 'Building', backReason: null } },
-      { at: t(2), actor: 'status', change: { from: { gate: 'implementation', state: 'working', version: 1 }, to: { gate: 'design', state: 'paused', version: 2 }, ask: 'Back to design', ...reason } },
-      { at: t(3), actor: 'status', change: { from: { gate: 'design', state: 'paused', version: 2 }, to: { gate: 'implementation', state: 'working', version: 3 }, ask: 'Building again', ...reason } },
-      { at: t(4), actor: 'status', change: { from: { gate: 'implementation', state: 'working', version: 3 }, to: { gate: 'prep', state: 'working', version: 4 }, ask: 'Prepping', ...reason } },
+      { at: t(1), actor: 'status', change: { from: null, to: { gate: 'implementation', state: 'working', version: 1 }, ask: 'Building' } },
+      { at: t(2), actor: 'status', change: { from: { gate: 'implementation', state: 'working', version: 1 }, to: { gate: 'design', state: 'paused', version: 2 }, ask: 'Back to design', backReason: 'The layout needs another look' } },
+      { at: t(3), actor: 'status', change: { from: { gate: 'design', state: 'paused', version: 2 }, to: { gate: 'implementation', state: 'working', version: 3 }, ask: 'Building again', backReason: null } },
+      { at: t(4), actor: 'status', change: { from: { gate: 'implementation', state: 'working', version: 3 }, to: { gate: 'prep', state: 'working', version: 4 }, ask: 'Prepping', backReason: null } },
     ]));
     const statuses = view.rounds.flatMap((r) => r.entries).filter((e) => e.kind === 'status');
     expect(statuses.map((e) => e.backReason)).toEqual([null, 'The layout needs another look', null, null]);

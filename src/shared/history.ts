@@ -1,10 +1,10 @@
 // A piece of work's history: its status log and its answers, folded into rounds a person can read top to bottom.
 // Pure: the page and the closing GitHub comment are both drawn from this.
-import { GATES, recordNumber, type AnswerRow, type Gate, type Question, type State, type WorkRecord } from './work.ts';
+import { recordNumber, type Actor, type AnswerRow, type Gate, type Question, type Stamp, type State, type WorkRecord } from './work.ts';
 
 export interface HistorySource {
   record: WorkRecord;
-  log: { at: string; actor: string; change: Record<string, unknown> }[];
+  log: { at: string; actor: Actor; change: Record<string, unknown> }[];
   answers: AnswerRow[];
 }
 
@@ -18,9 +18,9 @@ export interface RecordHistoryView {
   number: number;
   startedAt: string;
   endedAt: string | null;
-  endedHow: 'merged' | 'closed' | null;
+  endedHow: WorkRecord['endedHow'];
   rounds: { gate: Gate; at: string; entries: HistoryEntry[] }[];
-  /** True when some status before the log kept questions answers questions whose wording is lost. */
+  /** True when an answer's questions were written before the log saved their wording. */
   olderQuestionsLost: boolean;
 }
 
@@ -36,26 +36,22 @@ export interface HistoryPage {
 /** The page that shows an item's history. */
 export const historyPath = (repo: string, n: number) => `/history/${repo}/${n}`;
 
-interface Stamp { gate: Gate; state: State; version: number }
+/** The item a history page's address names, or null when the address isn't one. */
+export function parseHistoryPath(path: string): { repo: string; n: number } | null {
+  const m = /^\/history\/([^/]+\/[^/]+)\/(\d+)$/.exec(path);
+  return m ? { repo: m[1]!, n: Number(m[2]) } : null;
+}
+
+/** How an answer names the question it picked for: its wording, or its number when the wording wasn't saved. */
+export const pickQuestion = (p: { n: number; question: string | null }) => p.question ?? `Question ${p.n}`;
 
 type Item =
-  | { at: string; entry: HistoryEntry | null; version: number | null; questions: Question[] | null }
+  | { at: string; entry: HistoryEntry; version: number | null; questions: Question[] | null }
   | { at: string; answer: AnswerRow };
-
-/**
- * The record keeps the reason for its last move back on every later status, so a status row carries it long after.
- * It belongs only on the status that moved back: one whose gate comes before the gate it came from. A switch-over
- * has no earlier status, so it keeps the reason it was imported with.
- */
-function movedBack(stamp: Stamp, change: Record<string, unknown>): boolean {
-  if (!('from' in change)) return true;
-  const from = change.from as Stamp | null;
-  return from !== null && GATES.indexOf(stamp.gate) < GATES.indexOf(from.gate);
-}
 
 function statusItem(at: string, stamp: Stamp, change: Record<string, unknown>): Item {
   const questions = Array.isArray(change.questions) ? (change.questions as Question[]) : null;
-  const backReason = typeof change.backReason === 'string' && movedBack(stamp, change) ? change.backReason : null;
+  const backReason = typeof change.backReason === 'string' ? change.backReason : null;
   return {
     at,
     version: stamp.version,
@@ -129,7 +125,7 @@ export function buildHistory(src: HistorySource): RecordHistoryView {
       entry = { kind: 'answer', at: a.at, approval: a.approval, picks, note: a.note, rebase: a.rebase };
       afterAnswer = true;
     } else {
-      entry = item.entry!;
+      entry = item.entry;
       if (entry.kind === 'status') {
         if (rounds.length === 0 || entry.gate !== lastGate || afterAnswer) rounds.push({ gate: entry.gate, at: entry.at, entries: [] });
         lastGate = entry.gate;

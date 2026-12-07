@@ -3,8 +3,8 @@
 import { buildBacklog, type BoardPage } from '../shared/backlog-view.ts';
 import type { Facts } from '../shared/facts.ts';
 import { buildHistory, type HistoryPage } from '../shared/history.ts';
-import { commentBody } from '../shared/history-comment.ts';
-import { buildView, type BoardView, type CardView } from '../shared/view.ts';
+import { commentBody } from './history-comment.ts';
+import { buildView, issueUrl, type BoardView, type CardView } from '../shared/view.ts';
 import { GATES, STATES, Refused, itemKey, recordNumber, type AnswerInput, type SetInput, type StatusInput, type WorkRecord } from '../shared/work.ts';
 import type { Caller, Env } from './access.ts';
 import { BadRequest } from './bad-request.ts';
@@ -12,7 +12,7 @@ import { BACKLOG_CLAUDE_GET, BACKLOG_CLAUDE_POST, BACKLOG_OWNER_POST, handleBack
 import { endPickup, lastLook, openPickups, pageProposals } from './backlog-store.ts';
 import { GitHubRefused, type editComment, type postComment, type setLabels } from './github.ts';
 import { keepErrors, keepRead, keptRead, startRefresh, type BacklogRead, type GithubRead } from './github-read-store.ts';
-import { addAnswer, answersFor, claim, claimComment, commentDone, commentFailed, commentsDue, confirm, endWork, findWork, giveUp, historyFor, importWork, openWork, serviceClaims, setStatus, startAgain, unclaim, unclaimedAnswers, unclaimedOlderThan, type ItemRef } from './store.ts';
+import { addAnswer, answersFor, claim, claimComment, commentDone, commentFailed, commentsDue, confirm, endWork, findWork, giveUp, historyFor, historyOfRecord, importWork, openWork, serviceClaims, setStatus, startAgain, unclaim, unclaimedAnswers, unclaimedOlderThan, type CommentDue, type ItemRef } from './store.ts';
 import { message } from '../shared/helpers.ts';
 
 export type { BoardPage };
@@ -204,13 +204,7 @@ async function refreshBehind(env: Env, deps: ApiDeps): Promise<void> {
  * Each is claimed first, so two loads at once post it once. A failure is saved for the board to show and keeps the
  * claim, so a load tries again only once the claim is stale. Never fails.
  */
-async function postClosingComments(env: Env, deps: ApiDeps): Promise<void> {
-  let due: Awaited<ReturnType<typeof commentsDue>>;
-  try {
-    due = await commentsDue(env.DB);
-  } catch {
-    return;
-  }
+async function postClosingComments(env: Env, deps: ApiDeps, due: CommentDue[]): Promise<void> {
   for (const c of due) {
     const nowDate = deps.now();
     const claimedAt = nowDate.toISOString();
@@ -222,7 +216,7 @@ async function postClosingComments(env: Env, deps: ApiDeps): Promise<void> {
     }
     let id = c.commentId !== null && c.commentNumber === c.number ? c.commentId : null;
     try {
-      const found = (await historyFor(env.DB, { repo: c.repo, n: c.number })).find((h) => h.record.id === c.id);
+      const found = await historyOfRecord(env.DB, c.id);
       if (!found) throw new Error('its history is missing');
       const body = commentBody(buildHistory(found));
       if (id !== null) {
@@ -261,8 +255,10 @@ async function board(env: Env, deps: ApiDeps): Promise<{ page: BoardPage; timing
     if (f && (f.merged || f.closedAt !== null)) await endWork(env.DB, r.id, f.merged ? 'merged' : 'closed', now);
   }
   // On every load, not only when something ended just now, so a comment that failed is tried again once its claim is stale.
-  deps.waitUntil(postClosingComments(env, deps));
-  const commentErrors = (await commentsDue(env.DB)).flatMap((c) => (c.error === null ? [] : [c.error]));
+  // Read in a try, so a database the history migration hasn't reached yet still shows the board.
+  const due = await commentsDue(env.DB).catch((): CommentDue[] => []);
+  deps.waitUntil(postClosingComments(env, deps, due));
+  const commentErrors = due.flatMap((c) => (c.error === null ? [] : [c.error]));
   // A picked-up issue closed on GitHub needs no session any more.
   const closed = pickups.filter((u) => byKey.get(itemKey(u.repo, u.issue))?.closedAt);
   for (const u of closed) await endPickup(env.DB, u.id, now);
@@ -443,7 +439,7 @@ export async function handleApi(req: Request, env: Env, who: Caller, deps: ApiDe
       const got = await deps.facts(env, [], [ref]);
       const f = got.facts.find((x) => x.repo === repo && x.number === n);
       const page: HistoryPage = {
-        repo, number: n, title: f?.title ?? null, url: f?.url ?? `https://github.com/${repo}/issues/${n}`,
+        repo, number: n, title: f?.title ?? null, url: f?.url ?? issueUrl(repo, n),
         records: found.map(buildHistory),
       };
       return json(page);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { commentBody } from '../src/shared/history-comment.ts';
+import { commentBody } from '../src/worker/history-comment.ts';
 import type { HistoryEntry, RecordHistoryView } from '../src/shared/history.ts';
 
 const at = (day: number) => `2026-11-${String(day).padStart(2, '0')}T10:00:00.000Z`;
@@ -101,6 +101,13 @@ describe('commentBody', () => {
       expect(said('I did #2')).toContain('I did #​2');
       expect(said('see o/r#3')).toContain('see o/r#​3');
       expect(said('see o/r#3')).not.toMatch(/#\d/);
+    });
+
+    it('breaks GH-number and github.com links so they do not point at another item', () => {
+      const body = said('same as GH-41', 'see https://github.com/o/r/issues/9');
+      expect(body).not.toMatch(/GH-\d/);
+      expect(body).not.toContain('github.com/o/r');
+      expect(body).toContain('same as GH-​41');
     });
 
     it('keeps a two-line note on its own bullet', () => {

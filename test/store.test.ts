@@ -149,15 +149,14 @@ describe('setStatus and findWork', () => {
     expect(again.record.id).not.toBe(record.id);
   });
 
-  it('logs the questions, testing notes and reason with each status', async () => {
+  it('logs the questions and testing notes with each status', async () => {
     const { record } = await setStatus(db, PR, input({ toTest: 'Tried it' }), T0);
     const change = JSON.parse((await logs(db, record.id))[0]!.change);
     expect(change.questions).toEqual([{ n: 1, text: 'Colour?', choices: ['red', 'green'], defaultChoice: 'red' }]);
     expect(change.toTest).toBe('Tried it');
-    expect(change.backReason).toBeNull();
   });
 
-  it('logs the reason a status sends the work back to design', async () => {
+  it('logs the reason only on the status that sends the work back, not on the ones after it', async () => {
     const { record } = await setStatus(db, PR, input({ state: 'handed-off', questions: [] }), T0);
     await addAnswer(db, PR, answer({ choices: {}, approval: 'approve, build it' }), T1);
     await setStatus(db, PR, input({ gate: 'implementation', state: 'working', questions: [] }), T2);
@@ -165,6 +164,9 @@ describe('setStatus and findWork', () => {
     const rows = await logs(db, record.id);
     const change = JSON.parse(rows[rows.length - 1]!.change);
     expect(change.backReason).toBe('Wrong shape');
+    await setStatus(db, PR, input({ gate: 'design', state: 'handed-off', questions: [] }), '2026-11-20T14:00:00.000Z');
+    const after = await logs(db, record.id);
+    expect(JSON.parse(after[after.length - 1]!.change).backReason).toBeNull();
   });
 });
 
@@ -723,6 +725,16 @@ describe('historyFor', () => {
     const history = await historyFor(db, { repo: 'o/r', n: 7 });
     expect(history.map((h) => h.record.id)).toEqual([record.id]);
     expect(history[0]!.record.pr).toBe(5);
+  });
+
+  it('still finds a record by its issue after it was reopened without it', async () => {
+    const { record } = await setStatus(db, { repo: 'o/r', n: 7 }, input({ issue: 3 }), T0);
+    await endWork(db, record.id, 'closed', T1);
+    await setStatus(db, { repo: 'o/r', n: 3 }, input({ isPr: false, issue: null }), T2);
+    await setStatus(db, PR, input({ replaces: 7 }), T3);
+    expect((await findWork(db, PR))!.issue).toBeNull();
+    const history = await historyFor(db, { repo: 'o/r', n: 3 });
+    expect(history.map((h) => h.record.id)).toContain(record.id);
   });
 });
 

@@ -1,9 +1,12 @@
 // The history page, drawn from `/api/history`'s JSON. Every element comes from `el`, so a note, question or
 // title is always shown as text.
-import type { HistoryEntry, HistoryPage, RecordHistoryView } from '../shared/history.ts';
+import { pickQuestion, type HistoryEntry, type HistoryPage, type RecordHistoryView } from '../shared/history.ts';
 import { GATE_NAMES } from '../shared/work.ts';
 import { clock, link } from './draw.ts';
 import { el } from './el.ts';
+
+/** The link from the history page back to the board, in the same tab. */
+export const backLink = (doc: Document) => el(doc, 'a', { href: '/' }, 'Back to the board');
 
 const LOST_NOTICE = "Questions from before this page existed weren't saved; only the answers to them are shown.";
 
@@ -16,8 +19,7 @@ function day(iso: string): string {
 const when = (iso: string) => `${day(iso)} ${clock(new Date(iso))}`;
 
 function pickLine(p: Extract<HistoryEntry, { kind: 'answer' }>['picks'][number]): string {
-  if (p.question === null) return `Question ${p.n} → ${p.choice}`;
-  return `${p.question} → ${p.choice}${p.tookDefault ? ' (the default)' : ''}`;
+  return `${pickQuestion(p)} → ${p.choice}${p.tookDefault ? ' (the default)' : ''}`;
 }
 
 function entry(doc: Document, e: HistoryEntry): HTMLElement {
@@ -56,13 +58,13 @@ function record(doc: Document, r: RecordHistoryView): HTMLElement {
 }
 
 export function drawHistory(doc: Document, h: HistoryPage): HTMLElement {
-  const ended = h.records[0]?.endedHow ?? null;
-  const state = ended ?? (h.records.length > 0 ? 'open' : '');
+  // The board answers 404 for an item with no records, so there is always one.
+  const state = h.records[0]!.endedHow ?? 'open';
   return el(doc, 'div', { class: 'history' },
     el(doc, 'header', { class: 'history-head' },
       el(doc, 'span', { class: 'title' }, link(doc, h.url, `#${h.number}${h.title ? ` ${h.title}` : ''}`), ' ', el(doc, 'span', { class: 'repo' }, h.repo)),
-      el(doc, 'span', { class: 'repo' }, state),
-      el(doc, 'a', { href: '/' }, 'Back to the board'),
+      el(doc, 'span', { class: 'ended' }, state),
+      backLink(doc),
     ),
     h.records.some((r) => r.olderQuestionsLost) ? el(doc, 'p', { class: 'event' }, LOST_NOTICE) : null,
     ...h.records.map((r) => record(doc, r)),
