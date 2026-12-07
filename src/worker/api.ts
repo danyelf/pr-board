@@ -10,7 +10,7 @@ import type { Caller, Env } from './access.ts';
 import { BadRequest } from './bad-request.ts';
 import { BACKLOG_CLAUDE_GET, BACKLOG_CLAUDE_POST, BACKLOG_OWNER_POST, handleBacklog } from './backlog-api.ts';
 import { endPickup, lastLook, openPickups, pageProposals } from './backlog-store.ts';
-import type { editComment, postComment, setLabels } from './github.ts';
+import { GitHubRefused, type editComment, type postComment, type setLabels } from './github.ts';
 import { keepErrors, keepRead, keptRead, startRefresh, type BacklogRead, type GithubRead } from './github-read-store.ts';
 import { addAnswer, answersFor, claim, claimComment, commentDone, commentFailed, commentsDue, confirm, endWork, findWork, giveUp, historyFor, importWork, openWork, serviceClaims, setStatus, startAgain, unclaim, unclaimedAnswers, unclaimedOlderThan, type ItemRef } from './store.ts';
 import { message } from '../shared/helpers.ts';
@@ -220,17 +220,24 @@ async function postClosingComments(env: Env, deps: ApiDeps): Promise<void> {
     } catch {
       continue;
     }
-    const edit = c.commentId !== null && c.commentNumber === c.number ? c.commentId : null;
+    let id = c.commentId !== null && c.commentNumber === c.number ? c.commentId : null;
     try {
       const found = (await historyFor(env.DB, { repo: c.repo, n: c.number })).find((h) => h.record.id === c.id);
       if (!found) throw new Error('its history is missing');
       const body = commentBody(buildHistory(found));
-      let id = edit;
+      if (id !== null) {
+        try {
+          await deps.editComment(env.GITHUB_TOKEN, c.repo, id, body);
+        } catch (e) {
+          // The comment was deleted on GitHub: post a new one in its place.
+          if (!(e instanceof GitHubRefused && e.status === 404)) throw e;
+          id = null;
+        }
+      }
       if (id === null) id = await deps.postComment(env.GITHUB_TOKEN, c.repo, c.number, body);
-      else await deps.editComment(env.GITHUB_TOKEN, c.repo, id, body);
       await commentDone(env.DB, c.id, claimedAt, { commentId: id, number: c.number, endedAt: c.endedAt });
     } catch (e) {
-      const why = `Couldn't ${edit === null ? 'post' : 'edit'} the closing comment on ${itemKey(c.repo, c.number)}: ${message(e)}`;
+      const why = `Couldn't ${id === null ? 'post' : 'edit'} the closing comment on ${itemKey(c.repo, c.number)}: ${message(e)}`;
       await commentFailed(env.DB, c.id, claimedAt, why.replace(/\s+/g, ' ')).catch(() => undefined);
     }
   }

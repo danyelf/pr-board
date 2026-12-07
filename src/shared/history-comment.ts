@@ -11,8 +11,19 @@ function shortDate(iso: string): string {
   return `${MONTHS[d.getUTCMonth()]} ${d.getUTCDate()}`;
 }
 
-/** Text that came from Claude or the owner must not notify anyone on GitHub, so every @ gets a zero-width space after it. */
-const quiet = (s: string) => s.replace(/@/g, '@​');
+/**
+ * Text that came from Claude or the owner is shown as plain words on one line. It must not notify anyone, so every @
+ * gets a zero-width space after it; nor point at another item, so a # before a digit gets one too. `&`, `<` and `>`
+ * are escaped so an HTML comment can't hide the rest and a tag can't render, and line breaks become spaces so a note
+ * can't end its bullet or start a heading.
+ */
+const quiet = (s: string) => s
+  .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  .replace(/@/g, '@​')
+  .replace(/#(?=\d)/g, '#​')
+  .replace(/\r\n|\r|\n/g, ' ');
+
+const rounds = (n: number) => `${n} ${n === 1 ? 'round' : 'rounds'}`;
 
 function lines(entry: HistoryEntry): string[] {
   if (entry.kind === 'status') {
@@ -40,12 +51,12 @@ export function commentBody(h: RecordHistoryView, max = 65_000): string {
   const lastEntry = h.rounds.at(-1)?.entries.at(-1);
   const first = h.rounds[0] ? shortDate(h.rounds[0].at) : shortDate(h.startedAt);
   const last = shortDate(h.endedAt ?? lastEntry?.at ?? h.startedAt);
-  const head = `**PR Board: the decisions on this work** (${h.rounds.length} rounds, ${first} to ${last})`;
+  const head = `**PR Board: the decisions on this work** (${rounds(h.rounds.length)}, ${first} to ${last})`;
   const foot = `Full history: ${BOARD_URL}${historyPath(h.repo, h.number)}`;
 
   const build = (dropped: number) => [
     head,
-    ...(dropped > 0 ? [`_${dropped} earlier rounds are on the history page._`] : []),
+    ...(dropped > 0 ? [`_${dropped} earlier ${dropped === 1 ? 'round is' : 'rounds are'} on the history page._`] : []),
     ...all.slice(dropped).map((r) => r.text),
     foot,
   ].join('\n\n');

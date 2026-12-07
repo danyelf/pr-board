@@ -7,7 +7,7 @@ const at = (day: number) => `2026-11-${String(day).padStart(2, '0')}T10:00:00.00
 function status(day: number, extra: Partial<Extract<HistoryEntry, { kind: 'status' }>> = {}): HistoryEntry {
   return {
     kind: 'status', at: at(day), gate: 'design', state: 'paused', ask: 'Which one?', questions: null, toTest: null,
-    backReason: null, replaces: null, ...extra,
+    backReason: null, replaces: null, reopened: false, ...extra,
   };
 }
 
@@ -30,7 +30,7 @@ describe('commentBody', () => {
         },
       ],
     }]));
-    expect(body).toContain('**PR Board: the decisions on this work** (1 rounds, Nov 28 to Nov 28)');
+    expect(body).toContain('**PR Board: the decisions on this work** (1 round, Nov 28 to Nov 28)');
     expect(body).toContain('#### Design · Nov 28');
     expect(body).toContain('- Asked: Which one?');
     expect(body).toContain('- Label size? → **small** (the default)');
@@ -65,5 +65,48 @@ describe('commentBody', () => {
     expect(body).toMatch(/_\d+ earlier rounds are on the history page\._/);
     expect(body).toContain('Question number 5');
     expect(body).not.toContain('Question number 1');
+  });
+
+  it('says "round" for one round, and for one dropped round', () => {
+    const rounds = [
+      { gate: 'design' as const, at: at(1), entries: [status(1, { ask: 'x'.repeat(500) })] },
+      { gate: 'design' as const, at: at(2), entries: [status(2, { ask: 'Short' })] },
+    ];
+    const body = commentBody(view(rounds), 400);
+    expect(body).toContain('(2 rounds, Nov 1 to Nov 2)');
+    expect(body).toContain('_1 earlier round is on the history page._');
+  });
+
+  describe('neutralises text Claude or the owner wrote', () => {
+    const said = (ask: string, note = '') => commentBody(view([{
+      gate: 'design', at: at(2), entries: [
+        status(2, { ask }),
+        { kind: 'answer', at: at(3), approval: null, rebase: false, note, picks: [] },
+      ],
+    }]));
+
+    it('escapes an HTML comment opener so it cannot hide the rest', () => {
+      const body = said('<!-- x');
+      expect(body).toContain('- Asked: &lt;!-- x');
+      expect(body).not.toContain('<!--');
+    });
+
+    it('escapes tags and ampersands', () => {
+      const body = said('<b>bold</b> & more');
+      expect(body).toContain('&lt;b&gt;bold&lt;/b&gt; &amp; more');
+      expect(body).not.toContain('<b>');
+    });
+
+    it('breaks a #number so it does not point at another item', () => {
+      expect(said('I did #2')).toContain('I did #​2');
+      expect(said('see o/r#3')).toContain('see o/r#​3');
+      expect(said('see o/r#3')).not.toMatch(/#\d/);
+    });
+
+    it('keeps a two-line note on its own bullet', () => {
+      const body = said('Fine', 'first line\n# Heading\r\nthird\rfourth');
+      expect(body).toContain(`- Sam's note: "first line # Heading third fourth"`);
+      expect(body).not.toMatch(/^# /m);
+    });
   });
 });

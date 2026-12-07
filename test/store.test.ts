@@ -714,6 +714,16 @@ describe('historyFor', () => {
     const history = await historyFor(db, { repo: 'o/r', n: 3 });
     expect(history.map((h) => h.record.id)).toEqual([second.record.id, record.id]);
   });
+
+  it('still finds a record by its old PR number after a replacing PR took it over, once, and only in its repo', async () => {
+    const { record } = await setStatus(db, { repo: 'o/r', n: 7 }, input(), T0);
+    await setStatus(db, { repo: 'o/r', n: 7 }, input({ state: 'handed-off', questions: [] }), T1);
+    await setStatus(db, PR, input({ replaces: 7 }), T2);
+    await setStatus(db, { repo: 'x/y', n: 7 }, input(), T2);
+    const history = await historyFor(db, { repo: 'o/r', n: 7 });
+    expect(history.map((h) => h.record.id)).toEqual([record.id]);
+    expect(history[0]!.record.pr).toBe(5);
+  });
 });
 
 describe('the closing comment', () => {

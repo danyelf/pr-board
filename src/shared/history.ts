@@ -1,6 +1,6 @@
 // A piece of work's history: its status log and its answers, folded into rounds a person can read top to bottom.
 // Pure: the page and the closing GitHub comment are both drawn from this.
-import { recordNumber, type AnswerRow, type Gate, type Question, type State, type WorkRecord } from './work.ts';
+import { GATES, recordNumber, type AnswerRow, type Gate, type Question, type State, type WorkRecord } from './work.ts';
 
 export interface HistorySource {
   record: WorkRecord;
@@ -9,7 +9,7 @@ export interface HistorySource {
 }
 
 export type HistoryEntry =
-  | { kind: 'status'; at: string; gate: Gate; state: State; ask: string; questions: Question[] | null; toTest: string | null; backReason: string | null; replaces: number | null }
+  | { kind: 'status'; at: string; gate: Gate; state: State; ask: string; questions: Question[] | null; toTest: string | null; backReason: string | null; replaces: number | null; reopened: boolean }
   | { kind: 'answer'; at: string; approval: string | null; picks: { n: number; question: string | null; choice: string; defaultChoice: string | null; tookDefault: boolean | null }[]; note: string; rebase: boolean }
   | { kind: 'event'; at: string; text: string };
 
@@ -42,8 +42,20 @@ type Item =
   | { at: string; entry: HistoryEntry | null; version: number | null; questions: Question[] | null }
   | { at: string; answer: AnswerRow };
 
+/**
+ * The record keeps the reason for its last move back on every later status, so a status row carries it long after.
+ * It belongs only on the status that moved back: one whose gate comes before the gate it came from. A switch-over
+ * has no earlier status, so it keeps the reason it was imported with.
+ */
+function movedBack(stamp: Stamp, change: Record<string, unknown>): boolean {
+  if (!('from' in change)) return true;
+  const from = change.from as Stamp | null;
+  return from !== null && GATES.indexOf(stamp.gate) < GATES.indexOf(from.gate);
+}
+
 function statusItem(at: string, stamp: Stamp, change: Record<string, unknown>): Item {
   const questions = Array.isArray(change.questions) ? (change.questions as Question[]) : null;
+  const backReason = typeof change.backReason === 'string' && movedBack(stamp, change) ? change.backReason : null;
   return {
     at,
     version: stamp.version,
@@ -51,8 +63,9 @@ function statusItem(at: string, stamp: Stamp, change: Record<string, unknown>): 
     entry: {
       kind: 'status', at, gate: stamp.gate, state: stamp.state, ask: typeof change.ask === 'string' ? change.ask : '',
       questions, toTest: typeof change.toTest === 'string' ? change.toTest : null,
-      backReason: typeof change.backReason === 'string' ? change.backReason : null,
+      backReason,
       replaces: typeof change.replaces === 'number' ? change.replaces : null,
+      reopened: change.reopened === true,
     },
   };
 }

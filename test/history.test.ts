@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { buildHistory, type HistorySource } from '../src/shared/history.ts';
+import { commentBody } from '../src/shared/history-comment.ts';
 import type { AnswerRow, WorkRecord } from '../src/shared/work.ts';
 
 const t = (m: number) => `2026-11-20T10:${String(m).padStart(2, '0')}:00.000Z`;
@@ -74,5 +75,29 @@ describe('buildHistory', () => {
     expect(entries.slice(1).map((e) => (e as { text: string }).text)).toEqual([
       'The Mac service picked up the answers', 'The session gave up', 'You started it again on the Mac',
     ]);
+  });
+
+  it('keeps the reason for a move back only on the status that moved back, not on the statuses after it', () => {
+    const reason = { backReason: 'The layout needs another look' };
+    const view = buildHistory(source([
+      { at: t(1), actor: 'status', change: { from: null, to: { gate: 'implementation', state: 'working', version: 1 }, ask: 'Building', backReason: null } },
+      { at: t(2), actor: 'status', change: { from: { gate: 'implementation', state: 'working', version: 1 }, to: { gate: 'design', state: 'paused', version: 2 }, ask: 'Back to design', ...reason } },
+      { at: t(3), actor: 'status', change: { from: { gate: 'design', state: 'paused', version: 2 }, to: { gate: 'implementation', state: 'working', version: 3 }, ask: 'Building again', ...reason } },
+      { at: t(4), actor: 'status', change: { from: { gate: 'implementation', state: 'working', version: 3 }, to: { gate: 'prep', state: 'working', version: 4 }, ask: 'Prepping', ...reason } },
+    ]));
+    const statuses = view.rounds.flatMap((r) => r.entries).filter((e) => e.kind === 'status');
+    expect(statuses.map((e) => e.backReason)).toEqual([null, 'The layout needs another look', null, null]);
+    const body = commentBody(view);
+    expect(body.split('Sent back:').length - 1).toBe(1);
+    expect(body).toContain('- Asked: Back to design\n- Sent back: The layout needs another look');
+  });
+
+  it('says when a status reopened a closed record, and which PR it replaces', () => {
+    const view = buildHistory(source([
+      status(t(1), 'implementation', 'working', 1),
+      status(t(2), 'implementation', 'working', 2, { replaces: 7, reopened: true }),
+    ]));
+    const statuses = view.rounds.flatMap((r) => r.entries).filter((e) => e.kind === 'status');
+    expect(statuses.map((e) => [e.replaces, e.reopened])).toEqual([[null, false], [7, true]]);
   });
 });

@@ -436,6 +436,42 @@ describe('drawHistory', () => {
     expect(text).toContain('Show the Hebrew? → yes (the default)');
     expect(text).toContain("Questions from before this page existed weren't saved; only the answers to them are shown.");
   });
+
+  const statusPage = (entries: HistoryEntry[]): HistoryPage => {
+    const p = page();
+    p.records[0]!.rounds[0]!.entries = entries;
+    return p;
+  };
+  const said = (over: Partial<Extract<HistoryEntry, { kind: 'status' }>>): HistoryEntry => ({
+    kind: 'status', at: '2026-12-01T10:00:00.000Z', gate: 'implementation', state: 'working', ask: 'Building', questions: null,
+    toTest: null, backReason: null, replaces: null, reopened: false, ...over,
+  });
+
+  it('labels the reason for a move back "Sent back:"', () => {
+    const { doc } = fakeDoc();
+    const text = textOf(drawHistory(doc, statusPage([said({ gate: 'design', backReason: 'Needs another look' }), said({})])) as unknown as FakeElement);
+    expect(text).toContain('Sent back: Needs another look');
+    expect(text).not.toContain('Reopened');
+    expect(text.split('Sent back:').length - 1).toBe(1);
+  });
+
+  it('says which PR a status replaces, and that it reopened the record', () => {
+    const { doc } = fakeDoc();
+    const text = textOf(drawHistory(doc, statusPage([said({ replaces: 7, reopened: true })])) as unknown as FakeElement);
+    expect(text).toContain('Replaces PR #7');
+    expect(text).toContain('Reopened');
+    const plain = textOf(drawHistory(doc, statusPage([said({})])) as unknown as FakeElement);
+    expect(plain).not.toContain('Replaces PR');
+    expect(plain).not.toContain('Reopened');
+  });
+
+  it('goes back to the board in the same tab', () => {
+    const { doc } = fakeDoc();
+    const back = walk(drawHistory(doc, page()) as unknown as FakeElement).find((e) => e.tag === 'a' && e.attrs.href === '/');
+    expect(back).toBeDefined();
+    expect(textOf(back!)).toBe('Back to the board');
+    expect(back!.attrs.target).toBeUndefined();
+  });
 });
 
 describe('a card with a history', () => {

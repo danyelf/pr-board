@@ -25,12 +25,15 @@ function entry(doc: Document, e: HistoryEntry): HTMLElement {
   if (e.kind === 'status') {
     return el(doc, 'div', { class: 'said' },
       el(doc, 'div', { class: 'when' }, `${when(e.at)} · Claude · ${e.state}`),
+      e.replaces !== null || e.reopened
+        ? el(doc, 'p', {}, [e.replaces !== null ? `Replaces PR #${e.replaces}` : null, e.reopened ? 'Reopened' : null].filter((s) => s !== null).join(' · '))
+        : null,
       e.ask !== '' ? el(doc, 'p', {}, e.ask) : null,
       e.questions && e.questions.length > 0
         ? el(doc, 'ul', {}, ...e.questions.map((q) => el(doc, 'li', {}, `${q.n}. ${q.text} (${q.choices.join(' | ')}; default ${q.defaultChoice})`)))
         : null,
       e.toTest ? el(doc, 'p', {}, el(doc, 'strong', {}, 'Testing: '), e.toTest) : null,
-      e.backReason ? el(doc, 'p', {}, el(doc, 'strong', {}, 'Reopened: '), e.backReason) : null,
+      e.backReason ? el(doc, 'p', {}, el(doc, 'strong', {}, 'Sent back: '), e.backReason) : null,
     );
   }
   return el(doc, 'div', { class: 'reply' },
@@ -59,7 +62,7 @@ export function drawHistory(doc: Document, h: HistoryPage): HTMLElement {
     el(doc, 'header', { class: 'history-head' },
       el(doc, 'span', { class: 'title' }, link(doc, h.url, `#${h.number}${h.title ? ` ${h.title}` : ''}`), ' ', el(doc, 'span', { class: 'repo' }, h.repo)),
       el(doc, 'span', { class: 'repo' }, state),
-      link(doc, '/', 'Back to the board'),
+      el(doc, 'a', { href: '/' }, 'Back to the board'),
     ),
     h.records.some((r) => r.olderQuestionsLost) ? el(doc, 'p', { class: 'event' }, LOST_NOTICE) : null,
     ...h.records.map((r) => record(doc, r)),

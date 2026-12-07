@@ -551,7 +551,12 @@ export interface RecordHistory {
 
 /** Every record of a PR or issue, open or ended, newest first, each with all its log rows and all its answers. */
 export async function historyFor(db: Db, ref: ItemRef): Promise<RecordHistory[]> {
-  const rows = (await db.prepare('SELECT * FROM work WHERE repo = ? AND (pr = ? OR issue = ?) ORDER BY id DESC').bind(ref.repo, ref.n, ref.n).all<WorkRow>()).results;
+  // A replacing PR rewrites the record's pr, so a record is also found by a number its status log once named.
+  const rows = (await db.prepare(
+    `SELECT * FROM work WHERE repo = ? AND (pr = ? OR issue = ? OR id IN (
+       SELECT work_id FROM log WHERE json_extract(change, '$.pr') = ? OR json_extract(change, '$.replaces') = ?
+     )) ORDER BY id DESC`,
+  ).bind(ref.repo, ref.n, ref.n, ref.n, ref.n).all<WorkRow>()).results;
   const out: RecordHistory[] = [];
   for (const row of rows) {
     const log = (await db.prepare('SELECT at, actor, change FROM log WHERE work_id = ? ORDER BY id').bind(row.id).all<{ at: string; actor: string; change: string }>()).results;
