@@ -148,6 +148,24 @@ describe('setStatus and findWork', () => {
     const again = await setStatus(db, PR, input(), T2);
     expect(again.record.id).not.toBe(record.id);
   });
+
+  it('logs the questions, testing notes and reason with each status', async () => {
+    const { record } = await setStatus(db, PR, input({ toTest: 'Tried it' }), T0);
+    const change = JSON.parse((await logs(db, record.id))[0]!.change);
+    expect(change.questions).toEqual([{ n: 1, text: 'Colour?', choices: ['red', 'green'], defaultChoice: 'red' }]);
+    expect(change.toTest).toBe('Tried it');
+    expect(change.backReason).toBeNull();
+  });
+
+  it('logs the reason a status sends the work back to design', async () => {
+    const { record } = await setStatus(db, PR, input({ state: 'handed-off', questions: [] }), T0);
+    await addAnswer(db, PR, answer({ choices: {}, approval: 'approve, build it' }), T1);
+    await setStatus(db, PR, input({ gate: 'implementation', state: 'working', questions: [] }), T2);
+    await setStatus(db, PR, input({ gate: 'design', state: 'paused', reason: 'Wrong shape' }), T3);
+    const rows = await logs(db, record.id);
+    const change = JSON.parse(rows[rows.length - 1]!.change);
+    expect(change.backReason).toBe('Wrong shape');
+  });
 });
 
 describe('confirm', () => {

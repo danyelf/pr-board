@@ -206,7 +206,7 @@ export async function setStatus(
     const pr = input.isPr ? ref.n : null;
     const results = (await db.batch([
       insertRecord(db, ref.repo, issue, pr, f, now),
-      logStmt(db, 'last', now, 'status', { from: null, to: summary(f), ask: f.ask, issue, pr }, '1', []),
+      logStmt(db, 'last', now, 'status', { from: null, to: summary(f), ask: f.ask, questions: f.questions, toTest: f.toTest, backReason: f.backReason, issue, pr }, '1', []),
       ...pickupStarted(db, ref.repo, issue, now),
     ])) as Written[];
     return { record: await recordById(db, results[0]!.results[0]!.id), handedOver };
@@ -230,7 +230,7 @@ export async function setStatus(
         JSON.stringify(f.approved), JSON.stringify(f.rounds), f.prepSha, f.version, f.turnSince, f.writtenAt, prev.id, prev.version,
         JSON.stringify(prev.approved),
       ),
-    logStmt(db, prev.id, now, 'status', { from: summary(prev), to: summary(f), ask: f.ask, issue, pr, replaces: input.replaces, ...(reopens ? { reopened: true } : {}) }, STILL_OPEN_AT, [prev.id, f.version]),
+    logStmt(db, prev.id, now, 'status', { from: summary(prev), to: summary(f), ask: f.ask, questions: f.questions, toTest: f.toTest, backReason: f.backReason, issue, pr, replaces: input.replaces, ...(reopens ? { reopened: true } : {}) }, STILL_OPEN_AT, [prev.id, f.version]),
     ...pickupStarted(db, ref.repo, issue, now),
   ])) as Written[];
   if (results[0]!.results.length === 0) throw new Refused('This work changed while the status was being written. Try again.');
@@ -532,7 +532,7 @@ export async function importWork(
   if (await findWork(db, ref)) throw new Refused(`${itemKey(ref.repo, ref.n)} already has a record on the board`);
   const results = (await db.batch([
     insertRecord(db, ref.repo, r.issue, r.pr, { ...r, version: 1 }, r.startedAt),
-    logStmt(db, 'last', now, 'switch-over', { imported: summary({ ...r, version: 1 }), ask: r.ask }, '1', []),
+    logStmt(db, 'last', now, 'switch-over', { imported: summary({ ...r, version: 1 }), ask: r.ask, questions: r.questions, toTest: r.toTest, backReason: r.backReason }, '1', []),
   ])) as Written[];
   return recordById(db, results[0]!.results[0]!.id);
 }
