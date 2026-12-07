@@ -25,6 +25,8 @@ function harness(): Harness {
     setLabels: async () => undefined,
     waitUntil: () => undefined,
     backlogIssues: async (_env, repos) => ({ repos: h.issues.filter((i) => repos.includes(i.repo)), errors: [] }),
+    postComment: async () => 1,
+    editComment: async () => undefined,
   };
   return h;
 }

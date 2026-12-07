@@ -2,15 +2,17 @@
 // (the service token) write statuses and handle claims. Everything is JSON.
 import { buildBacklog, type BoardPage } from '../shared/backlog-view.ts';
 import type { Facts } from '../shared/facts.ts';
-import { buildView, type BoardView, type CardView } from '../shared/view.ts';
+import { buildHistory, type HistoryPage } from '../shared/history.ts';
+import { commentBody } from './history-comment.ts';
+import { buildView, issueUrl, type BoardView, type CardView } from '../shared/view.ts';
 import { GATES, STATES, Refused, itemKey, recordNumber, type AnswerInput, type SetInput, type StatusInput, type WorkRecord } from '../shared/work.ts';
 import type { Caller, Env } from './access.ts';
 import { BadRequest } from './bad-request.ts';
 import { BACKLOG_CLAUDE_GET, BACKLOG_CLAUDE_POST, BACKLOG_OWNER_POST, handleBacklog } from './backlog-api.ts';
 import { endPickup, lastLook, openPickups, pageProposals } from './backlog-store.ts';
-import type { setLabels } from './github.ts';
+import { GitHubRefused, type editComment, type postComment, type setLabels } from './github.ts';
 import { keepErrors, keepRead, keptRead, startRefresh, type BacklogRead, type GithubRead } from './github-read-store.ts';
-import { addAnswer, answersFor, claim, confirm, endWork, findWork, giveUp, importWork, openWork, serviceClaims, setStatus, startAgain, unclaim, unclaimedAnswers, unclaimedOlderThan, type ItemRef } from './store.ts';
+import { addAnswer, answersFor, claim, claimComment, commentDone, commentFailed, commentGaveUp, commentsDue, confirm, endWork, findWork, giveUp, historyFor, historyOfRecord, importWork, openWork, serviceClaims, setStatus, startAgain, unclaim, unclaimedAnswers, unclaimedOlderThan, type CommentDue, type ItemRef } from './store.ts';
 import { message } from '../shared/helpers.ts';
 
 export type { BoardPage };
@@ -28,12 +30,20 @@ export interface ApiDeps {
   waitUntil: (p: Promise<unknown>) => void;
   /** Reads each repo's open issues from GitHub, for the backlog's counts. */
   backlogIssues: (env: Env, repos: string[]) => Promise<BacklogRead>;
+  postComment: typeof postComment;
+  editComment: typeof editComment;
 }
 
 /** A kept GitHub read younger than this is shown as current; an older one is shown while a fresh read runs behind it. */
 export const FRESH_MS = 60_000;
 /** A fresh read that started less than this long ago is left to finish rather than another started. */
 export const REFRESH_GAP_MS = 30_000;
+/** A claim on a closing comment older than this belongs to a load that never finished, and another load takes it over. */
+const COMMENT_CLAIM_STALE_MS = 10 * 60_000;
+
+/** GitHub will never take this comment: the conversation is locked, the repo archived, the item gone or out of reach. A 403 for a rate limit will pass, so it is tried again. */
+const refusedForGood = (e: unknown) =>
+  e instanceof GitHubRefused && [403, 404, 410, 422].includes(e.status) && !/rate limit/i.test(e.message);
 
 const MAX_BODY_BYTES = 64 * 1024;
 
@@ -192,6 +202,50 @@ async function refreshBehind(env: Env, deps: ApiDeps): Promise<void> {
   }
 }
 
+/**
+ * Posts the closing comment of each record that has ended since its last one, or edits the one it posted when a
+ * reopened record ends again on the same item. A record that moved to a replacing PR gets a new comment there.
+ * Each is claimed first, so two loads at once post it once. When GitHub will never take it, the board gives up without
+ * a word. Any other failure is saved for the board to show and keeps the claim, so a load tries again only once the
+ * claim is stale. Never fails.
+ */
+async function postClosingComments(env: Env, deps: ApiDeps, due: CommentDue[]): Promise<void> {
+  for (const c of due) {
+    const nowDate = deps.now();
+    const claimedAt = nowDate.toISOString();
+    const staleBefore = new Date(nowDate.getTime() - COMMENT_CLAIM_STALE_MS).toISOString();
+    try {
+      if (!(await claimComment(env.DB, c.id, c.endedAt, claimedAt, staleBefore))) continue;
+    } catch {
+      continue;
+    }
+    let id = c.commentId !== null && c.commentNumber === c.number ? c.commentId : null;
+    try {
+      const found = await historyOfRecord(env.DB, c.id);
+      if (!found) throw new Error('its history is missing');
+      const body = commentBody(buildHistory(found));
+      if (id !== null) {
+        try {
+          await deps.editComment(env.GITHUB_TOKEN, c.repo, id, body);
+        } catch (e) {
+          // The comment was deleted on GitHub: post a new one in its place.
+          if (!(e instanceof GitHubRefused && e.status === 404)) throw e;
+          id = null;
+        }
+      }
+      if (id === null) id = await deps.postComment(env.GITHUB_TOKEN, c.repo, c.number, body);
+      await commentDone(env.DB, c.id, claimedAt, { commentId: id, number: c.number, endedAt: c.endedAt });
+    } catch (e) {
+      if (refusedForGood(e)) {
+        await commentGaveUp(env.DB, c.id, claimedAt, c.endedAt).catch(() => undefined);
+        continue;
+      }
+      const why = `Couldn't ${id === null ? 'post' : 'edit'} the closing comment on ${itemKey(c.repo, c.number)}: ${message(e)}`;
+      await commentFailed(env.DB, c.id, claimedAt, why.replace(/\s+/g, ' ')).catch(() => undefined);
+    }
+  }
+}
+
 /** The page, and a Server-Timing header saying where the time went. */
 async function board(env: Env, deps: ApiDeps): Promise<{ page: BoardPage; timing: string }> {
   const started = Date.now();
@@ -209,6 +263,11 @@ async function board(env: Env, deps: ApiDeps): Promise<{ page: BoardPage; timing
     // Only an item whose facts were read can be said to have closed. Old facts can say so too: what merged stays merged.
     if (f && (f.merged || f.closedAt !== null)) await endWork(env.DB, r.id, f.merged ? 'merged' : 'closed', now);
   }
+  // On every load, not only when something ended just now, so a comment that failed is tried again once its claim is stale.
+  // Read in a try, so a database the history migration hasn't reached yet still shows the board.
+  const due = await commentsDue(env.DB).catch((): CommentDue[] => []);
+  deps.waitUntil(postClosingComments(env, deps, due));
+  const commentErrors = due.flatMap((c) => (c.error === null ? [] : [c.error]));
   // A picked-up issue closed on GitHub needs no session any more.
   const closed = pickups.filter((u) => byKey.get(itemKey(u.repo, u.issue))?.closedAt);
   for (const u of closed) await endPickup(env.DB, u.id, now);
@@ -217,7 +276,7 @@ async function board(env: Env, deps: ApiDeps): Promise<{ page: BoardPage; timing
 
   const backlog = buildBacklog(look, await pageProposals(env.DB), pickups.filter((u) => !closed.includes(u)), records, read.backlog.repos, read.facts, nowDate);
   const page: BoardPage = {
-    ...view, errors: [...view.errors, ...read.backlog.errors], backlog,
+    ...view, errors: [...view.errors, ...read.backlog.errors, ...commentErrors], backlog,
     github: { readAt: read.readAt, refreshing: read.refreshing },
   };
   const ageS = Math.round((nowDate.getTime() - Date.parse(read.readAt)) / 1000);
@@ -342,7 +401,7 @@ export async function handleApi(req: Request, env: Env, who: Caller, deps: ApiDe
   const get = req.method === 'GET';
   const post = req.method === 'POST';
 
-  const OWNER_GET = ['/api/board'];
+  const OWNER_GET = ['/api/board', '/api/history'];
   const OWNER_POST = ['/api/answer', '/api/start-again', ...BACKLOG_OWNER_POST];
   const CLAUDE_GET = ['/api/work', '/api/service-claims', ...BACKLOG_CLAUDE_GET];
   const CLAUDE_POST = ['/api/status', '/api/ok', '/api/unclaimed', '/api/claim', '/api/unclaim', '/api/gave-up', '/api/import', ...BACKLOG_CLAUDE_POST];
@@ -378,6 +437,21 @@ export async function handleApi(req: Request, env: Env, who: Caller, deps: ApiDe
       const record = await findWork(env.DB, { repo, n });
       if (!record) return json({ error: `${repo}#${n} is not open on the board` }, 404);
       return json({ record, answers: await answersFor(env.DB, record.id) });
+    }
+    if (path === '/api/history') {
+      const n = Number(url.searchParams.get('number'));
+      const repo = url.searchParams.get('repo');
+      if (!repo || !Number.isInteger(n) || n < 1) throw new BadRequest('Give ?repo= and ?number=');
+      const ref = { repo, n };
+      const found = await historyFor(env.DB, ref);
+      if (found.length === 0) return json({ error: `${repo}#${n} has no history on the board` }, 404);
+      const got = await deps.facts(env, [], [ref]);
+      const f = got.facts.find((x) => x.repo === repo && x.number === n);
+      const page: HistoryPage = {
+        repo, number: n, title: f?.title ?? null, url: f?.url ?? issueUrl(repo, n),
+        records: found.map(buildHistory),
+      };
+      return json(page);
     }
     if (path === '/api/service-claims') return json(await serviceClaims(env.DB));
 

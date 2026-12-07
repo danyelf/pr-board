@@ -398,6 +398,9 @@ export async function fetchBacklogIssues(
   return { repos: out, errors };
 }
 
+/** A repo's address in GitHub's REST API. */
+const repoUrl = (repo: string) => `https://api.github.com/repos/${repo.split('/').map(encodeURIComponent).join('/')}`;
+
 /**
  * Adds and removes labels on a PR or issue. Removing a label the item doesn't have is not an error.
  * Throws if GitHub refuses anything else.
@@ -405,7 +408,7 @@ export async function fetchBacklogIssues(
 export async function setLabels(
   token: string, f: Facts, add: string[], remove: string[], fetchFn: typeof fetch = defaultFetch,
 ): Promise<void> {
-  const base = `https://api.github.com/repos/${f.repo.split('/').map(encodeURIComponent).join('/')}/issues/${f.number}/labels`;
+  const base = `${repoUrl(f.repo)}/issues/${f.number}/labels`;
   if (add.length > 0) {
     const res = await fetchFn(base, { method: 'POST', headers: headersFor(token), body: JSON.stringify({ labels: add }) });
     if (!res.ok) throw new GitHubRefused(res.status, res.statusText, await refusalMessage(res));
@@ -414,4 +417,17 @@ export async function setLabels(
     const res = await fetchFn(`${base}/${encodeURIComponent(label)}`, { method: 'DELETE', headers: headersFor(token) });
     if (!res.ok && res.status !== 404) throw new GitHubRefused(res.status, res.statusText, await refusalMessage(res));
   }
+}
+
+/** Posts a comment on a PR or issue and returns its id. Throws if GitHub refuses. */
+export async function postComment(token: string, repo: string, n: number, body: string, fetchFn: typeof fetch = defaultFetch): Promise<number> {
+  const res = await fetchFn(`${repoUrl(repo)}/issues/${n}/comments`, { method: 'POST', headers: headersFor(token), body: JSON.stringify({ body }) });
+  if (!res.ok) throw new GitHubRefused(res.status, res.statusText, await refusalMessage(res));
+  return ((await res.json()) as { id: number }).id;
+}
+
+/** Replaces the text of a comment. Throws if GitHub refuses. */
+export async function editComment(token: string, repo: string, id: number, body: string, fetchFn: typeof fetch = defaultFetch): Promise<void> {
+  const res = await fetchFn(`${repoUrl(repo)}/issues/comments/${id}`, { method: 'PATCH', headers: headersFor(token), body: JSON.stringify({ body }) });
+  if (!res.ok) throw new GitHubRefused(res.status, res.statusText, await refusalMessage(res));
 }

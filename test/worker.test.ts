@@ -161,6 +161,17 @@ describe('worker', () => {
     expect((await get(handler(), 'https://board.example.com/nope')).status).toBe(404);
   });
 
+  it('serves the history shell for /history/<owner>/<repo>/<number>', async () => {
+    const res = await get(handler(), 'https://board.example.com/history/o/r/5');
+    expect(res.status).toBe(200);
+    expect(await res.text()).toContain('/history.js');
+  });
+
+  it('answers 404 for other paths under /history/', async () => {
+    expect((await get(handler(), 'https://board.example.com/history/o/r/x')).status).toBe(404);
+    expect((await get(handler(), 'https://board.example.com/history/o/r')).status).toBe(404);
+  });
+
   it('answers POST / with 405', async () => {
     const res = await handler().fetch(new Request('https://board.example.com/', { method: 'POST' }), env);
     expect(res.status).toBe(405);

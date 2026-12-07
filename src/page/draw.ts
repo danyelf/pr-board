@@ -1,6 +1,7 @@
 // Cards, gate strips and sections, drawn from the board's JSON. Every element comes from `el`, so text
 // from GitHub or from Claude is always shown as text.
 import type { GithubAge } from '../shared/backlog-view.ts';
+import { historyPath } from '../shared/history.ts';
 import { NOTE_MAX } from '../shared/names.ts';
 import { NEEDS_CHANGES_PLACEHOLDER, OTHER_PLACEHOLDER, type CardView } from '../shared/view.ts';
 import { GATE_SHORT_NAMES, noteNeed } from '../shared/work.ts';
@@ -81,7 +82,9 @@ function strip(doc: Document, c: CardView): HTMLElement {
 function header(doc: Document, c: CardView, now: Date): HTMLElement {
   const wait = c.waitingSince ? age(c.waitingSince, now) : '';
   return el(doc, 'header', { class: 'card-head' },
-    el(doc, 'span', { class: 'title' }, link(doc, c.url, `#${c.number} ${c.title}`), ' ', el(doc, 'span', { class: 'repo' }, c.repo)),
+    el(doc, 'span', { class: 'title' }, link(doc, c.url, `#${c.number} ${c.title}`), ' ', el(doc, 'span', { class: 'repo' }, c.repo),
+      c.version !== null ? ' ' : null,
+      c.version !== null ? el(doc, 'a', { href: historyPath(c.repo, c.number), class: 'history' }, 'History') : null),
     hasCurrentBox(c)
       ? el(doc, 'span', { class: 'age' }, wait)
       : el(doc, 'span', { class: `tag tone-${c.tone}` }, c.tag, wait ? ` · ${wait}` : ''),

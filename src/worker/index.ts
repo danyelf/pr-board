@@ -1,9 +1,10 @@
 import type { JWTVerifyGetKey } from 'jose';
 import { caller, type Env } from './access.ts';
 import { handleApi, type ApiDeps, type FactsResult } from './api.ts';
-import { fetchBacklogIssues, fetchFacts, setLabels } from './github.ts';
+import { editComment, fetchBacklogIssues, fetchFacts, postComment, setLabels } from './github.ts';
 import type { ItemRef } from './store.ts';
 import { message } from '../shared/helpers.ts';
+import { parseHistoryPath } from '../shared/history.ts';
 import { recordNumber, type WorkRecord } from '../shared/work.ts';
 
 export type { Env } from './access.ts';
@@ -11,20 +12,24 @@ export type { Env } from './access.ts';
 // Scripts and styles only from the Worker's own address, requests only back to it, images from the web (screenshots), nothing framed.
 const POLICY = "default-src 'none'; script-src 'self'; connect-src 'self'; img-src https:; style-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
-const SHELL = `<!doctype html>
+/** The HTML of a page; its script draws everything. */
+const shell = (title: string, script: string) => `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>PR Board</title>
+<title>${title}</title>
 <link rel="stylesheet" href="/app.css">
-<script type="module" src="/app.js"></script>
+<script type="module" src="${script}"></script>
 </head>
 <body>
 <main id="board">Loading…</main>
 </body>
 </html>
 `;
+
+const SHELL = shell('PR Board', '/app.js');
+const HISTORY_SHELL = shell('PR Board history', '/history.js');
 
 function withHeaders(res: Response, contentType?: string): Response {
   const headers = new Headers(res.headers);
@@ -85,6 +90,8 @@ interface Deps {
   fetchFacts?: typeof fetchFacts;
   fetchBacklogIssues?: typeof fetchBacklogIssues;
   setLabels?: typeof setLabels;
+  postComment?: typeof postComment;
+  editComment?: typeof editComment;
   getKey?: JWTVerifyGetKey;
   now?: () => Date;
 }
@@ -102,6 +109,10 @@ export function makeHandler(deps: Deps = {}): Handler {
         // The shell holds no data; the board itself is read through the API.
         return withHeaders(new Response(SHELL), 'text/html; charset=utf-8');
       }
+      if (parseHistoryPath(url.pathname)) {
+        if (req.method !== 'GET') return withHeaders(new Response('Method not allowed', { status: 405 }));
+        return withHeaders(new Response(HISTORY_SHELL), 'text/html; charset=utf-8');
+      }
       if (url.pathname.startsWith('/api/')) {
         const who = await caller(req, env, deps.getKey);
         if (!who) return withHeaders(new Response('Not allowed', { status: 403 }));
@@ -111,6 +122,8 @@ export function makeHandler(deps: Deps = {}): Handler {
           setLabels: deps.setLabels ?? setLabels,
           waitUntil: (p) => ctx?.waitUntil(p),
           backlogIssues: loadBacklog,
+          postComment: deps.postComment ?? postComment,
+          editComment: deps.editComment ?? editComment,
         };
         return withHeaders(await handleApi(req, env, who, apiDeps));
       }

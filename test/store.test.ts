@@ -2,8 +2,8 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { GAVE_UP_ASK, SERVICE_WORKING_ASK, START_AGAIN_ASK, WORKING_ASK } from '../src/shared/names.ts';
 import { Refused, type AnswerInput, type AnswerRow, type SetInput } from '../src/shared/work.ts';
 import {
-  addAnswer, claim, confirm, endWork, findWork, giveUp, importWork, openWork, serviceClaims, setStatus, startAgain, unclaim,
-  unclaimedAnswers, unclaimedOlderThan, type Db,
+  addAnswer, claim, claimComment, commentDone, commentFailed, commentsDue, confirm, endWork, findWork, giveUp, historyFor, importWork, openWork, serviceClaims,
+  setStatus, startAgain, unclaim, unclaimedAnswers, unclaimedOlderThan, type Db,
 } from '../src/worker/store.ts';
 import { sqliteDb } from './sqlite-d1.ts';
 
@@ -147,6 +147,26 @@ describe('setStatus and findWork', () => {
     expect(await findWork(db, PR)).toBeNull();
     const again = await setStatus(db, PR, input(), T2);
     expect(again.record.id).not.toBe(record.id);
+  });
+
+  it('logs the questions and testing notes with each status', async () => {
+    const { record } = await setStatus(db, PR, input({ toTest: 'Tried it' }), T0);
+    const change = JSON.parse((await logs(db, record.id))[0]!.change);
+    expect(change.questions).toEqual([{ n: 1, text: 'Colour?', choices: ['red', 'green'], defaultChoice: 'red' }]);
+    expect(change.toTest).toBe('Tried it');
+  });
+
+  it('logs the reason only on the status that sends the work back, not on the ones after it', async () => {
+    const { record } = await setStatus(db, PR, input({ state: 'handed-off', questions: [] }), T0);
+    await addAnswer(db, PR, answer({ choices: {}, approval: 'approve, build it' }), T1);
+    await setStatus(db, PR, input({ gate: 'implementation', state: 'working', questions: [] }), T2);
+    await setStatus(db, PR, input({ gate: 'design', state: 'paused', reason: 'Wrong shape' }), T3);
+    const rows = await logs(db, record.id);
+    const change = JSON.parse(rows[rows.length - 1]!.change);
+    expect(change.backReason).toBe('Wrong shape');
+    await setStatus(db, PR, input({ gate: 'design', state: 'handed-off', questions: [] }), '2026-11-20T14:00:00.000Z');
+    const after = await logs(db, record.id);
+    expect(JSON.parse(after[after.length - 1]!.change).backReason).toBeNull();
   });
 });
 
@@ -670,5 +690,137 @@ describe('the log', () => {
     const { record } = await setStatus(db, PR, input(), T0);
     await expect(addAnswer(db, PR, answer({ version: 9 }), T1)).rejects.toThrow(Refused);
     expect(await logs(db, record.id)).toHaveLength(1);
+  });
+});
+
+describe('historyFor', () => {
+  it('returns nothing for an item the board never had', async () => {
+    expect(await historyFor(db, PR)).toEqual([]);
+  });
+
+  it("returns every log row and every answer, not only the current version's", async () => {
+    await setStatus(db, PR, input(), T0);
+    await addAnswer(db, PR, answer(), T1);
+    await setStatus(db, PR, input({ state: 'handed-off', questions: [] }), T2);
+    const history = await historyFor(db, PR);
+    expect(history).toHaveLength(1);
+    expect(history[0]!.log.map((l) => l.actor)).toEqual(['status', 'answer', 'status']);
+    expect(history[0]!.answers).toHaveLength(1);
+    expect(history[0]!.log[0]!.change.questions).toBeTruthy();
+  });
+
+  it('finds a record by its issue as well as its PR, and ended records too, newest first', async () => {
+    const { record } = await setStatus(db, PR, input({ issue: 3 }), T0);
+    await endWork(db, record.id, 'closed', T1);
+    const second = await setStatus(db, { repo: 'o/r', n: 3 }, input({ isPr: false, issue: null }), T2);
+    const history = await historyFor(db, { repo: 'o/r', n: 3 });
+    expect(history.map((h) => h.record.id)).toEqual([second.record.id, record.id]);
+  });
+
+  it('still finds a record by its old PR number after a replacing PR took it over, once, and only in its repo', async () => {
+    const { record } = await setStatus(db, { repo: 'o/r', n: 7 }, input(), T0);
+    await setStatus(db, { repo: 'o/r', n: 7 }, input({ state: 'handed-off', questions: [] }), T1);
+    await setStatus(db, PR, input({ replaces: 7 }), T2);
+    await setStatus(db, { repo: 'x/y', n: 7 }, input(), T2);
+    const history = await historyFor(db, { repo: 'o/r', n: 7 });
+    expect(history.map((h) => h.record.id)).toEqual([record.id]);
+    expect(history[0]!.record.pr).toBe(5);
+  });
+
+  it('still finds a record by its issue after it was reopened without it', async () => {
+    const { record } = await setStatus(db, { repo: 'o/r', n: 7 }, input({ issue: 3 }), T0);
+    await endWork(db, record.id, 'closed', T1);
+    await setStatus(db, { repo: 'o/r', n: 3 }, input({ isPr: false, issue: null }), T2);
+    await setStatus(db, PR, input({ replaces: 7 }), T3);
+    expect((await findWork(db, PR))!.issue).toBeNull();
+    const history = await historyFor(db, { repo: 'o/r', n: 3 });
+    expect(history.map((h) => h.record.id)).toContain(record.id);
+  });
+});
+
+describe('the closing comment', () => {
+  const startHistory = (at: string) => db.prepare('UPDATE history_start SET at = ?').bind(at).run();
+
+  it('is due only for records that ended since the board began keeping history', async () => {
+    await startHistory(T1);
+    const before = await setStatus(db, { repo: 'o/r', n: 4 }, input(), T0);
+    await endWork(db, before.record.id, 'merged', T0);
+    await setStatus(db, { repo: 'o/r', n: 6 }, input(), T0);
+    const ended = await setStatus(db, PR, input(), T0);
+    await endWork(db, ended.record.id, 'merged', T2);
+    expect(await commentsDue(db)).toEqual([{ id: ended.record.id, repo: 'o/r', number: 5, commentId: null, commentNumber: null, endedAt: T2, error: null }]);
+  });
+
+  it('can be claimed once, and again only once the claim is stale', async () => {
+    await startHistory(T0);
+    const { record } = await setStatus(db, PR, input(), T0);
+    await endWork(db, record.id, 'merged', T1);
+    expect(await claimComment(db, record.id, T1, T2, T1)).toBe(true);
+    expect(await claimComment(db, record.id, T1, T2, T1)).toBe(false);
+    expect(await claimComment(db, record.id, T1, T3, T3)).toBe(true);
+  });
+
+  it('is not claimed for an ended_at the record no longer has', async () => {
+    await startHistory(T0);
+    const { record } = await setStatus(db, PR, input(), T0);
+    await endWork(db, record.id, 'merged', T1);
+    expect(await claimComment(db, record.id, T0, T2, T1)).toBe(false);
+  });
+
+  it('is no longer due once posted, and due again with its id and item when a reopened record ends again on the same item', async () => {
+    await startHistory(T0);
+    const { record } = await setStatus(db, PR, input(), T0);
+    await endWork(db, record.id, 'closed', T1);
+    expect(await claimComment(db, record.id, T1, T1, T0)).toBe(true);
+    await commentDone(db, record.id, T1, { commentId: 77, number: 5, endedAt: T1 });
+    expect(await commentsDue(db)).toEqual([]);
+
+    // Reopened by hand: the store has no way to reopen a record on its own item.
+    await db.prepare('UPDATE work SET ended_at = NULL, ended_how = NULL WHERE id = ?').bind(record.id).run();
+    await endWork(db, record.id, 'merged', T3);
+    expect(await commentsDue(db)).toEqual([{ id: record.id, repo: 'o/r', number: 5, commentId: 77, commentNumber: 5, endedAt: T3, error: null }]);
+    // The claim was cleared when the comment was posted, so the edit can claim it straight away.
+    expect(await claimComment(db, record.id, T3, T3, T0)).toBe(true);
+  });
+
+  it('says which item the comment is on, when the record has moved to the PR that replaced it', async () => {
+    await startHistory(T0);
+    const old = { repo: 'o/r', n: 7 };
+    const { record } = await setStatus(db, old, input(), T0);
+    await endWork(db, record.id, 'closed', T1);
+    expect(await claimComment(db, record.id, T1, T1, T0)).toBe(true);
+    await commentDone(db, record.id, T1, { commentId: 77, number: 7, endedAt: T1 });
+
+    await setStatus(db, PR, input({ replaces: 7 }), T2);
+    expect(await commentsDue(db)).toEqual([]);
+    await endWork(db, record.id, 'merged', T3);
+    expect(await commentsDue(db)).toEqual([{ id: record.id, repo: 'o/r', number: 5, commentId: 77, commentNumber: 7, endedAt: T3, error: null }]);
+  });
+
+  it('a failed post keeps the claim until it is stale and saves the error; a later success clears it', async () => {
+    await startHistory(T0);
+    const { record } = await setStatus(db, PR, input(), T0);
+    await endWork(db, record.id, 'merged', T1);
+    expect(await claimComment(db, record.id, T1, T2, T0)).toBe(true);
+    await commentFailed(db, record.id, T2, "Couldn't post the closing comment on o/r#5: GitHub said 502");
+    expect(await commentsDue(db)).toMatchObject([{ id: record.id, error: "Couldn't post the closing comment on o/r#5: GitHub said 502" }]);
+    expect(await claimComment(db, record.id, T1, T2, T1)).toBe(false);
+    expect(await claimComment(db, record.id, T1, T3, T3)).toBe(true);
+    await commentDone(db, record.id, T3, { commentId: 77, number: 5, endedAt: T1 });
+    const row = await db.prepare('SELECT comment_error, comment_claimed_at, comment_id FROM work WHERE id = ?').bind(record.id).first();
+    expect(row).toEqual({ comment_error: null, comment_claimed_at: null, comment_id: 77 });
+  });
+
+  it('finishes or fails only the claim this load holds', async () => {
+    await startHistory(T0);
+    const { record } = await setStatus(db, PR, input(), T0);
+    await endWork(db, record.id, 'merged', T1);
+    expect(await claimComment(db, record.id, T1, T2, T0)).toBe(true);
+    // Another load took the claim over as stale.
+    expect(await claimComment(db, record.id, T1, T3, T3)).toBe(true);
+    await commentFailed(db, record.id, T2, 'old failure');
+    await commentDone(db, record.id, T2, { commentId: 66, number: 5, endedAt: T1 });
+    const row = await db.prepare('SELECT comment_error, comment_claimed_at, comment_id FROM work WHERE id = ?').bind(record.id).first();
+    expect(row).toEqual({ comment_error: null, comment_claimed_at: T3, comment_id: null });
   });
 });

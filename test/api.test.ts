@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import type { Facts } from '../src/shared/facts.ts';
 import type { Env } from '../src/worker/access.ts';
 import { handleApi, type ApiDeps } from '../src/worker/api.ts';
+import { GitHubRefused } from '../src/worker/github.ts';
 import { findWork, setStatus, type Db, type ItemRef } from '../src/worker/store.ts';
 import { NOW, facts } from './view-helpers.ts';
 import { sqliteDb } from './sqlite-d1.ts';
@@ -30,11 +31,17 @@ interface Harness {
   labelCalls: { number: number; add: string[]; remove: string[] }[];
   waiting: Promise<unknown>[];
   askedExtra: ItemRef[][];
+  posted: { repo: string; n: number; body: string }[];
+  edited: { repo: string; id: number; body: string }[];
+  /** When set, the next postComment throws it. */
+  postFails: Error | null;
+  /** When set, the next editComment throws it. */
+  editFails: Error | null;
 }
 
 function harness(): Harness {
   const db = sqliteDb();
-  const h: Harness = { db, env: { DB: db, GITHUB_TOKEN: 't' } as Env, items: [], githubErrors: [], at: NOW, hold: null, labelCalls: [], waiting: [], askedExtra: [], deps: undefined as never };
+  const h: Harness = { db, env: { DB: db, GITHUB_TOKEN: 't' } as Env, items: [], githubErrors: [], at: NOW, hold: null, labelCalls: [], waiting: [], askedExtra: [], posted: [], edited: [], postFails: null, editFails: null, deps: undefined as never };
   h.deps = {
     now: () => h.at,
     facts: async (_env, _records, extra) => {
@@ -49,6 +56,20 @@ function harness(): Harness {
       h.waiting.push(p);
     },
     backlogIssues: async () => ({ repos: [], errors: [] }),
+    postComment: async (_token, repo, n, body) => {
+      const fails = h.postFails;
+      h.postFails = null;
+      if (fails) throw fails;
+      h.posted.push({ repo, n, body });
+      // The first comment is 77, the next 78, and so on.
+      return 76 + h.posted.length;
+    },
+    editComment: async (_token, repo, id, body) => {
+      const fails = h.editFails;
+      h.editFails = null;
+      if (fails) throw fails;
+      h.edited.push({ repo, id, body });
+    },
   };
   return h;
 }
@@ -204,6 +225,47 @@ describe('the API', () => {
     });
   });
 
+  describe('/api/history', () => {
+    it('returns the item with its records, rounds and entries', async () => {
+      const rec = await seedPaused(h);
+      await call(h, 'owner', 'POST', '/api/answer', { repo: 'o/r', number: 5, version: rec.version, choices: { '1': 'grey' }, approval: null, note: 'hi' });
+      const res = await call(h, 'owner', 'GET', '/api/history?repo=o/r&number=5');
+      assert.equal(res.status, 200);
+      const body = (await res.json()) as { repo: string; number: number; title: string | null; url: string; records: { rounds: { entries: { kind: string }[] }[] }[] };
+      assert.equal(body.repo, 'o/r');
+      assert.equal(body.number, 5);
+      assert.equal(body.title, 'Item 5');
+      const kinds = body.records[0]!.rounds[0]!.entries.map((e) => e.kind);
+      assert.ok(kinds.includes('status'));
+      assert.ok(kinds.includes('answer'));
+    });
+    it('leaves the title empty when GitHub cannot be read, and links to the issue address', async () => {
+      await seedPaused(h);
+      h.items = [];
+      const body = (await (await call(h, 'owner', 'GET', '/api/history?repo=o/r&number=5')).json()) as { title: string | null; url: string };
+      assert.equal(body.title, null);
+      assert.equal(body.url, 'https://github.com/o/r/issues/5');
+    });
+    it("still answers for the old PR's number after a replacing PR took the record over", async () => {
+      h.items = [facts({ number: 7 })];
+      assert.equal((await call(h, 'claude', 'POST', '/api/status', { ...STATUS, number: 7 })).status, 200);
+      h.items = [facts({ number: 5 })];
+      assert.equal((await call(h, 'claude', 'POST', '/api/status', { ...STATUS, noDesign: false, replaces: 7 })).status, 200);
+      const res = await call(h, 'owner', 'GET', '/api/history?repo=o/r&number=7');
+      assert.equal(res.status, 200);
+      const body = (await res.json()) as { records: { number: number }[] };
+      assert.deepEqual(body.records.map((r) => r.number), [5]);
+    });
+    it('answers 404 for an item the board never had', async () => {
+      const res = await call(h, 'owner', 'GET', '/api/history?repo=o/r&number=99');
+      assert.equal(res.status, 404);
+      assert.deepEqual(await res.json(), { error: 'o/r#99 has no history on the board' });
+    });
+    it('is for the owner only', async () => {
+      assert.equal((await call(h, 'claude', 'GET', '/api/history?repo=o/r&number=5')).status, 403);
+    });
+  });
+
   describe('/api/answer', () => {
     it('stores an answer and returns the fresh card', async () => {
       const rec = await seedPaused(h);
@@ -301,6 +363,152 @@ describe('the API', () => {
     });
   });
 
+  describe('/api/board and the closing comment', () => {
+    /** Waits for everything the API queued, including what the queued work queues in turn. */
+    async function settle(): Promise<void> {
+      while (h.waiting.length > 0) await Promise.all(h.waiting.splice(0));
+    }
+    async function seedMerged(): Promise<void> {
+      await h.db.prepare("UPDATE history_start SET at = '2026-01-01T00:00:00.000Z'").run();
+      await seedPaused(h);
+      await settle();
+      h.items = [facts({ number: 5, merged: true, closedAt: NOW_ISO })];
+    }
+
+    it('posts one comment, with the history link, even when two loads end the work at once', async () => {
+      await seedMerged();
+      await Promise.all([call(h, 'owner', 'GET', '/api/board'), call(h, 'owner', 'GET', '/api/board')]);
+      await settle();
+      assert.equal(h.posted.length, 1);
+      assert.equal(h.posted[0]!.repo, 'o/r');
+      assert.equal(h.posted[0]!.n, 5);
+      assert.match(h.posted[0]!.body, /\/history\/o\/r\/5/);
+    });
+
+    /** Loads the board, waits for what it queued, and returns its error lines. */
+    async function load(): Promise<string[]> {
+      const res = await call(h, 'owner', 'GET', '/api/board');
+      const errors = ((await res.json()) as { errors: string[] }).errors;
+      await settle();
+      return errors;
+    }
+    const failure = "Couldn't post the closing comment on o/r#5: GitHub said 502 Bad Gateway";
+
+    it('still shows the board when the database has not had the history migration yet', async () => {
+      await seedMerged();
+      await h.db.prepare('DROP TABLE history_start').run();
+      const res = await call(h, 'owner', 'GET', '/api/board');
+      assert.equal(res.status, 200);
+      await settle();
+      assert.equal(h.posted.length, 0);
+    });
+
+    it('gives up, without a banner line, when GitHub refuses the post for good', async () => {
+      for (const status of [403, 404, 410, 422]) {
+        h = harness();
+        await seedMerged();
+        h.postFails = new GitHubRefused(status, 'Refused');
+        assert.deepEqual((await load()).filter((e) => e.includes('closing comment')), []);
+        const row = await h.db.prepare('SELECT comment_ended_at, ended_at, comment_claimed_at, comment_error FROM work').first<{ comment_ended_at: string | null; ended_at: string; comment_claimed_at: string | null; comment_error: string | null }>();
+        assert.equal(row?.comment_ended_at, row?.ended_at);
+        assert.equal(row?.comment_claimed_at, null);
+        assert.equal(row?.comment_error, null);
+        h.at = new Date(NOW.getTime() + 11 * 60_000);
+        await load();
+        assert.equal(h.posted.length, 0);
+      }
+    });
+
+    it('tries again after a 403 for a rate limit', async () => {
+      await seedMerged();
+      h.postFails = new GitHubRefused(403, 'Forbidden', 'You have exceeded a secondary rate limit');
+      await load();
+      h.at = new Date(NOW.getTime() + 11 * 60_000);
+      await load();
+      assert.equal(h.posted.length, 1);
+    });
+
+    it('keeps a failed post claimed for ten minutes, shows why on the board, then tries again', async () => {
+      await seedMerged();
+      h.postFails = new Error('GitHub said 502 Bad Gateway');
+      await load();
+      assert.equal(h.posted.length, 0);
+      const row = await h.db.prepare('SELECT comment_claimed_at, comment_error FROM work').first<{ comment_claimed_at: string | null; comment_error: string | null }>();
+      assert.equal(row?.comment_claimed_at, NOW_ISO);
+      assert.equal(row?.comment_error, failure);
+
+      h.at = new Date(NOW.getTime() + 9 * 60_000);
+      assert.ok((await load()).includes(failure));
+      assert.equal(h.posted.length, 0);
+
+      h.at = new Date(NOW.getTime() + 11 * 60_000);
+      await load();
+      assert.equal(h.posted.length, 1);
+      assert.ok(!(await load()).includes(failure));
+      const after = await h.db.prepare('SELECT comment_error FROM work').first<{ comment_error: string | null }>();
+      assert.equal(after?.comment_error, null);
+    });
+
+    it('posts a new comment on the PR that replaced the one the first comment is on', async () => {
+      await h.db.prepare("UPDATE history_start SET at = '2026-01-01T00:00:00.000Z'").run();
+      h.items = [facts({ number: 7 })];
+      assert.equal((await call(h, 'claude', 'POST', '/api/status', { ...STATUS, number: 7 })).status, 200);
+      await settle();
+      h.items = [facts({ number: 7, closedAt: NOW_ISO })];
+      await load();
+      await load();
+      assert.deepEqual(h.posted.map((p) => p.n), [7]);
+
+      h.at = new Date(NOW.getTime() + 60 * 60_000);
+      h.items = [facts({ number: 5 })];
+      assert.equal((await call(h, 'claude', 'POST', '/api/status', { ...STATUS, noDesign: false, replaces: 7 })).status, 200);
+      await settle();
+      h.items = [facts({ number: 5, merged: true, closedAt: h.at.toISOString() })];
+      await load();
+      await load();
+      assert.deepEqual(h.posted.map((p) => p.n), [7, 5]);
+      assert.equal(h.edited.length, 0);
+    });
+
+    it('edits the comment it posted when the record ends again', async () => {
+      await seedMerged();
+      await call(h, 'owner', 'GET', '/api/board');
+      await settle();
+      assert.equal(h.posted.length, 1);
+      await h.db.prepare("UPDATE work SET ended_at = '2026-11-21T00:00:00.000Z'").run();
+      await call(h, 'owner', 'GET', '/api/board');
+      await settle();
+      assert.equal(h.posted.length, 1);
+      assert.deepEqual(h.edited.map((e) => ({ repo: e.repo, id: e.id })), [{ repo: 'o/r', id: 77 }]);
+      assert.match(h.edited[0]!.body, /\/history\/o\/r\/5/);
+    });
+
+    it('posts a new comment, and keeps its id, when the one it would edit was deleted on GitHub', async () => {
+      await seedMerged();
+      await load();
+      assert.equal(h.posted.length, 1);
+      await h.db.prepare("UPDATE work SET ended_at = '2026-11-21T00:00:00.000Z'").run();
+      h.editFails = new GitHubRefused(404, 'Not Found');
+      const errors = await load();
+      assert.deepEqual(h.posted.map((p) => p.n), [5, 5]);
+      assert.equal(h.edited.length, 0);
+      assert.ok(!errors.some((e) => e.includes('closing comment')));
+      const row = await h.db.prepare('SELECT comment_id, comment_number, comment_error FROM work').first();
+      assert.deepEqual(row, { comment_id: 78, comment_number: 5, comment_error: null });
+    });
+
+    it('still fails an edit GitHub refuses for another reason', async () => {
+      await seedMerged();
+      await load();
+      await h.db.prepare("UPDATE work SET ended_at = '2026-11-21T00:00:00.000Z'").run();
+      h.editFails = new GitHubRefused(502, 'Bad Gateway');
+      await load();
+      assert.equal(h.posted.length, 1);
+      const row = await h.db.prepare('SELECT comment_error FROM work').first<{ comment_error: string | null }>();
+      assert.equal(row?.comment_error, "Couldn't edit the closing comment on o/r#5: GitHub said 502 Bad Gateway");
+    });
+  });
+
   describe('/api/board and the kept GitHub read', () => {
     const later = (ms: number) => new Date(NOW.getTime() + ms);
     type Page = { everything: { key: string; title: string | null }[]; errors: string[]; github: { readAt: string; refreshing: boolean } };
@@ -342,7 +550,10 @@ describe('the API', () => {
       h.at = later(30_000);
       const { page, timing } = await load();
       assert.equal(h.askedExtra.length, 0);
-      assert.equal(h.waiting.length, 0);
+      // Only the closing comments are queued, as on every load.
+      assert.equal(h.waiting.length, 1);
+      await finishBehind();
+      assert.equal(h.labelCalls.length, 0);
       assert.deepEqual(page.github, { readAt: NOW_ISO, refreshing: false });
       assert.match(timing!, /desc="kept read, 30 s old"/);
     });
@@ -383,10 +594,11 @@ describe('the API', () => {
       await load();
       h.at = later(149_000);
       await load();
-      assert.equal(h.waiting.length, 1);
+      // Each load also queues the closing comments, so the fresh reads are what is queued beyond one per load.
+      assert.equal(h.waiting.length - 2, 1);
       h.at = later(151_000);
       await load();
-      assert.equal(h.waiting.length, 2);
+      assert.equal(h.waiting.length - 3, 2);
       release();
       await finishBehind();
     });

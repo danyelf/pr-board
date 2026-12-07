@@ -2,10 +2,11 @@
 // Every write is one `db.batch`, which D1 runs as a single transaction. Statements in a batch can't read each
 // other's results from JavaScript, so a statement that must depend on an earlier one asks the database itself
 // (a `WHERE EXISTS` over what the earlier statement wrote).
+import type { HistorySource } from '../shared/history.ts';
 import { GAVE_UP_ASK, SERVICE_WORKING_ASK, START_AGAIN_ASK, WORKING_ASK } from '../shared/names.ts';
 import {
-  APPROVAL_CHOICES, Refused, applySet, checkAnswer, itemKey, turnOf, type AnswerInput, type AnswerRow, type Found, type RecordFields, type State,
-  type StatusInput, type WorkRecord,
+  APPROVAL_CHOICES, Refused, applySet, checkAnswer, itemKey, movesBack, turnOf, type Actor, type AnswerInput, type AnswerRow, type Found, type RecordFields, type State,
+  type Stamp, type StatusInput, type WorkRecord,
 } from '../shared/work.ts';
 
 /** The part of D1Database the store uses. */
@@ -24,7 +25,6 @@ export interface ItemRef {
   repo: string;
   n: number;
 }
-type Actor = 'status' | 'answer' | 'claim' | 'service' | 'switch-over' | 'start-again';
 
 interface WorkRow {
   id: number;
@@ -168,7 +168,7 @@ function insertRecord(db: Db, repo: string, issue: number | null, pr: number | n
     );
 }
 
-const summary = (r: Pick<WorkRecord, 'gate' | 'state' | 'version'>) => ({ gate: r.gate, state: r.state, version: r.version });
+const summary = (r: Stamp): Stamp => ({ gate: r.gate, state: r.state, version: r.version });
 
 /** A picked-up issue is done once a status names it: its record's card takes over from the pick-up's. */
 function pickupStarted(db: Db, repo: string, issue: number | null, now: string): Stmt[] {
@@ -206,7 +206,7 @@ export async function setStatus(
     const pr = input.isPr ? ref.n : null;
     const results = (await db.batch([
       insertRecord(db, ref.repo, issue, pr, f, now),
-      logStmt(db, 'last', now, 'status', { from: null, to: summary(f), ask: f.ask, issue, pr }, '1', []),
+      logStmt(db, 'last', now, 'status', { from: null, to: summary(f), ask: f.ask, questions: f.questions, toTest: f.toTest, issue, pr }, '1', []),
       ...pickupStarted(db, ref.repo, issue, now),
     ])) as Written[];
     return { record: await recordById(db, results[0]!.results[0]!.id), handedOver };
@@ -230,7 +230,7 @@ export async function setStatus(
         JSON.stringify(f.approved), JSON.stringify(f.rounds), f.prepSha, f.version, f.turnSince, f.writtenAt, prev.id, prev.version,
         JSON.stringify(prev.approved),
       ),
-    logStmt(db, prev.id, now, 'status', { from: summary(prev), to: summary(f), ask: f.ask, issue, pr, replaces: input.replaces, ...(reopens ? { reopened: true } : {}) }, STILL_OPEN_AT, [prev.id, f.version]),
+    logStmt(db, prev.id, now, 'status', { from: summary(prev), to: summary(f), ask: f.ask, questions: f.questions, toTest: f.toTest, backReason: movesBack(prev, f.gate) ? f.backReason : null, issue, pr, replaces: input.replaces, ...(reopens ? { reopened: true } : {}) }, STILL_OPEN_AT, [prev.id, f.version]),
     ...pickupStarted(db, ref.repo, issue, now),
   ])) as Written[];
   if (results[0]!.results.length === 0) throw new Refused('This work changed while the status was being written. Try again.');
@@ -532,7 +532,117 @@ export async function importWork(
   if (await findWork(db, ref)) throw new Refused(`${itemKey(ref.repo, ref.n)} already has a record on the board`);
   const results = (await db.batch([
     insertRecord(db, ref.repo, r.issue, r.pr, { ...r, version: 1 }, r.startedAt),
-    logStmt(db, 'last', now, 'switch-over', { imported: summary({ ...r, version: 1 }), ask: r.ask }, '1', []),
+    logStmt(db, 'last', now, 'switch-over', { imported: summary({ ...r, version: 1 }), ask: r.ask, questions: r.questions, toTest: r.toTest, backReason: r.backReason }, '1', []),
   ])) as Written[];
   return recordById(db, results[0]!.results[0]!.id);
+}
+
+/** One record with all its log rows and all its answers. */
+async function sourceOf(db: Db, row: WorkRow): Promise<HistorySource> {
+  const log = (await db.prepare('SELECT at, actor, change FROM log WHERE work_id = ? ORDER BY id').bind(row.id).all<{ at: string; actor: Actor; change: string }>()).results;
+  const answers = (await db.prepare('SELECT * FROM answer WHERE work_id = ? ORDER BY id').bind(row.id).all<AnswerDbRow>()).results;
+  return {
+    record: toRecord(row),
+    log: log.map((l) => ({ at: l.at, actor: l.actor, change: JSON.parse(l.change) })),
+    answers: answers.map(toAnswer),
+  };
+}
+
+/** Every record of a PR or issue, open or ended, newest first, each with all its log rows and all its answers. */
+export async function historyFor(db: Db, ref: ItemRef): Promise<HistorySource[]> {
+  // A replacing PR rewrites the record's pr, and a reopened record can lose its issue, so a record is also found by
+  // a number its status log once named.
+  const rows = (await db.prepare(
+    `SELECT * FROM work WHERE repo = ? AND (pr = ? OR issue = ? OR id IN (
+       SELECT work_id FROM log WHERE json_extract(change, '$.pr') = ? OR json_extract(change, '$.issue') = ? OR json_extract(change, '$.replaces') = ?
+     )) ORDER BY id DESC`,
+  ).bind(ref.repo, ref.n, ref.n, ref.n, ref.n, ref.n).all<WorkRow>()).results;
+  const out: HistorySource[] = [];
+  for (const row of rows) out.push(await sourceOf(db, row));
+  return out;
+}
+
+/** One record's history, by its id; null when there is no such record. */
+export async function historyOfRecord(db: Db, workId: number): Promise<HistorySource | null> {
+  const row = await db.prepare('SELECT * FROM work WHERE id = ?').bind(workId).first<WorkRow>();
+  return row ? sourceOf(db, row) : null;
+}
+
+export interface CommentDue {
+  id: number;
+  repo: string;
+  number: number;
+  /** The comment already posted for an earlier end; null when none was posted. */
+  commentId: number | null;
+  /** The item that comment is on, which differs from `number` once a replacing PR took the record over. */
+  commentNumber: number | null;
+  endedAt: string;
+  /** Why the last try to post or edit failed, if it did. */
+  error: string | null;
+}
+
+/**
+ * Ended records whose closing comment doesn't cover their end yet: never posted, or posted before the record was
+ * reopened and ended again. Only records that ended since the board began keeping history get one.
+ */
+export async function commentsDue(db: Db): Promise<CommentDue[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT id, repo, COALESCE(pr, issue) AS number, comment_id, comment_number, ended_at, comment_error FROM work
+       WHERE ended_at >= (SELECT at FROM history_start) AND (comment_ended_at IS NULL OR comment_ended_at <> ended_at) ORDER BY id`,
+    )
+    .all<{ id: number; repo: string; number: number; comment_id: number | null; comment_number: number | null; ended_at: string; comment_error: string | null }>();
+  return results.map((r) => ({
+    id: r.id, repo: r.repo, number: r.number, commentId: r.comment_id, commentNumber: r.comment_number, endedAt: r.ended_at, error: r.comment_error,
+  }));
+}
+
+/**
+ * Claims the closing comment of a record, so two board loads at once can't both post it. A claim older than
+ * `staleBefore` belongs to a load that never finished, and can be taken over. True when this call took the claim.
+ */
+export async function claimComment(db: Db, workId: number, endedAt: string, now: string, staleBefore: string): Promise<boolean> {
+  const results = (await db.batch([
+    db
+      .prepare('UPDATE work SET comment_claimed_at = ? WHERE id = ? AND ended_at = ? AND (comment_claimed_at IS NULL OR comment_claimed_at < ?) RETURNING id')
+      .bind(now, workId, endedAt, staleBefore),
+  ])) as Written[];
+  return results[0]!.results.length > 0;
+}
+
+/**
+ * The comment was posted or edited and now covers the record's end at `endedAt`: saves where it is, clears any error
+ * and releases the claim. Only while the claim taken at `claimedAt` is still this load's.
+ */
+export async function commentDone(
+  db: Db, workId: number, claimedAt: string, done: { commentId: number; number: number; endedAt: string },
+): Promise<void> {
+  await db.batch([
+    db
+      .prepare(
+        `UPDATE work SET comment_id = ?, comment_number = ?, comment_ended_at = ?, comment_error = NULL, comment_claimed_at = NULL
+         WHERE id = ? AND comment_claimed_at = ?`,
+      )
+      .bind(done.commentId, done.number, done.endedAt, workId, claimedAt),
+  ]);
+}
+
+/**
+ * GitHub will never take the comment (a locked conversation, an archived repo, an item gone): counts the end as
+ * covered, so it isn't tried again or shown. Only while the claim taken at `claimedAt` is still this load's.
+ */
+export async function commentGaveUp(db: Db, workId: number, claimedAt: string, endedAt: string): Promise<void> {
+  await db.batch([
+    db
+      .prepare('UPDATE work SET comment_ended_at = ?, comment_error = NULL, comment_claimed_at = NULL WHERE id = ? AND comment_claimed_at = ?')
+      .bind(endedAt, workId, claimedAt),
+  ]);
+}
+
+/**
+ * The post or edit failed: saves why, and keeps the claim, so it is tried again only once the claim is stale.
+ * Only while the claim taken at `claimedAt` is still this load's.
+ */
+export async function commentFailed(db: Db, workId: number, claimedAt: string, error: string): Promise<void> {
+  await db.batch([db.prepare('UPDATE work SET comment_error = ? WHERE id = ? AND comment_claimed_at = ?').bind(error, workId, claimedAt)]);
 }

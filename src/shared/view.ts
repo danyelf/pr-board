@@ -234,7 +234,8 @@ function toneOf(shownTurn: CardView['turn'], ready: ReturnType<typeof readyToMer
   return shownTurn;
 }
 
-function issueUrl(repo: string, n: number): string {
+/** An issue's page on GitHub. */
+export function issueUrl(repo: string, n: number): string {
   return `https://github.com/${repo}/issues/${n}`;
 }
 

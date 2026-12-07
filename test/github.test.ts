@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { fetchFacts, setLabels } from '../src/worker/github.ts';
+import { editComment, fetchFacts, postComment, setLabels } from '../src/worker/github.ts';
 import { MANAGED_LABELS, labelChanges, wantedLabels } from '../src/shared/labels.ts';
 import { answerFacts, recordedFacts } from './github-fake.ts';
 
@@ -374,6 +374,35 @@ describe('setLabels', () => {
   it("throws with GitHub's explanation when it refuses", async () => {
     const { fn } = recorder(() => Response.json({ message: 'Resource not accessible' }, { status: 403, statusText: 'Forbidden' }));
     await expect(setLabels('tok', facts, ['parked'], [], fn)).rejects.toThrow('GitHub said 403 Forbidden: Resource not accessible');
+  });
+});
+
+describe('postComment and editComment', () => {
+  function recorder(answer: () => Response) {
+    const seen: { url: string; method: string; auth: string; body?: unknown }[] = [];
+    const fn = (async (input: any, init?: any) => {
+      seen.push({ url: String(input), method: init.method, auth: init.headers.Authorization, body: init.body ? JSON.parse(init.body) : undefined });
+      return answer();
+    }) as typeof fetch;
+    return { fn, seen };
+  }
+
+  it('posts a comment and returns its id', async () => {
+    const { fn, seen } = recorder(() => Response.json({ id: 77 }, { status: 201 }));
+    expect(await postComment('tok', 'o/r', 5, 'the text', fn)).toBe(77);
+    expect(seen).toEqual([{ url: 'https://api.github.com/repos/o/r/issues/5/comments', method: 'POST', auth: 'bearer tok', body: { body: 'the text' } }]);
+  });
+
+  it('edits a comment by its id', async () => {
+    const { fn, seen } = recorder(() => Response.json({ id: 77 }));
+    await editComment('tok', 'o/r', 77, 'new text', fn);
+    expect(seen).toEqual([{ url: 'https://api.github.com/repos/o/r/issues/comments/77', method: 'PATCH', auth: 'bearer tok', body: { body: 'new text' } }]);
+  });
+
+  it("throws with GitHub's explanation when it refuses", async () => {
+    const { fn } = recorder(() => Response.json({ message: 'Resource not accessible' }, { status: 403, statusText: 'Forbidden' }));
+    await expect(postComment('tok', 'o/r', 5, 'x', fn)).rejects.toThrow('GitHub said 403 Forbidden: Resource not accessible');
+    await expect(editComment('tok', 'o/r', 77, 'x', fn)).rejects.toThrow('GitHub said 403 Forbidden: Resource not accessible');
   });
 });
 
