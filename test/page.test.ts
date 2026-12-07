@@ -494,4 +494,11 @@ describe('a card with a history', () => {
     expect(history).toBeGreaterThan(repo);
     expect(walk(node).filter((e) => e.tag === 'a' && e.attrs.href === '/history/o/r/5')).toHaveLength(1);
   });
+
+  it('opens the history page in the same tab', () => {
+    const { doc } = fakeDoc();
+    const node = drawCard(doc, card(), initialForm(card()), { send: () => {}, changed: () => {}, reload: () => {}, startAgain: () => {}, rebase: () => {} }, new Date('2026-11-20T12:00:00.000Z')) as unknown as FakeElement;
+    const history = walk(node).find((e) => e.tag === 'a' && e.attrs.href === '/history/o/r/5')!;
+    expect(history.attrs.target).toBeUndefined();
+  });
 });

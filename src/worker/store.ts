@@ -628,6 +628,18 @@ export async function commentDone(
 }
 
 /**
+ * GitHub will never take the comment (a locked conversation, an archived repo, an item gone): counts the end as
+ * covered, so it isn't tried again or shown. Only while the claim taken at `claimedAt` is still this load's.
+ */
+export async function commentGaveUp(db: Db, workId: number, claimedAt: string, endedAt: string): Promise<void> {
+  await db.batch([
+    db
+      .prepare('UPDATE work SET comment_ended_at = ?, comment_error = NULL, comment_claimed_at = NULL WHERE id = ? AND comment_claimed_at = ?')
+      .bind(endedAt, workId, claimedAt),
+  ]);
+}
+
+/**
  * The post or edit failed: saves why, and keeps the claim, so it is tried again only once the claim is stale.
  * Only while the claim taken at `claimedAt` is still this load's.
  */

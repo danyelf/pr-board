@@ -84,7 +84,7 @@ function header(doc: Document, c: CardView, now: Date): HTMLElement {
   return el(doc, 'header', { class: 'card-head' },
     el(doc, 'span', { class: 'title' }, link(doc, c.url, `#${c.number} ${c.title}`), ' ', el(doc, 'span', { class: 'repo' }, c.repo),
       c.version !== null ? ' ' : null,
-      c.version !== null ? link(doc, historyPath(c.repo, c.number), 'History', 'history') : null),
+      c.version !== null ? el(doc, 'a', { href: historyPath(c.repo, c.number), class: 'history' }, 'History') : null),
     hasCurrentBox(c)
       ? el(doc, 'span', { class: 'age' }, wait)
       : el(doc, 'span', { class: `tag tone-${c.tone}` }, c.tag, wait ? ` · ${wait}` : ''),

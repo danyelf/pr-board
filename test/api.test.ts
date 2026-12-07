@@ -403,6 +403,31 @@ describe('the API', () => {
       assert.equal(h.posted.length, 0);
     });
 
+    it('gives up, without a banner line, when GitHub refuses the post for good', async () => {
+      for (const status of [403, 404, 410, 422]) {
+        h = harness();
+        await seedMerged();
+        h.postFails = new GitHubRefused(status, 'Refused');
+        assert.deepEqual((await load()).filter((e) => e.includes('closing comment')), []);
+        const row = await h.db.prepare('SELECT comment_ended_at, ended_at, comment_claimed_at, comment_error FROM work').first<{ comment_ended_at: string | null; ended_at: string; comment_claimed_at: string | null; comment_error: string | null }>();
+        assert.equal(row?.comment_ended_at, row?.ended_at);
+        assert.equal(row?.comment_claimed_at, null);
+        assert.equal(row?.comment_error, null);
+        h.at = new Date(NOW.getTime() + 11 * 60_000);
+        await load();
+        assert.equal(h.posted.length, 0);
+      }
+    });
+
+    it('tries again after a 403 for a rate limit', async () => {
+      await seedMerged();
+      h.postFails = new GitHubRefused(403, 'Forbidden', 'You have exceeded a secondary rate limit');
+      await load();
+      h.at = new Date(NOW.getTime() + 11 * 60_000);
+      await load();
+      assert.equal(h.posted.length, 1);
+    });
+
     it('keeps a failed post claimed for ten minutes, shows why on the board, then tries again', async () => {
       await seedMerged();
       h.postFails = new Error('GitHub said 502 Bad Gateway');

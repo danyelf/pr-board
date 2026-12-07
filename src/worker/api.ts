@@ -12,7 +12,7 @@ import { BACKLOG_CLAUDE_GET, BACKLOG_CLAUDE_POST, BACKLOG_OWNER_POST, handleBack
 import { endPickup, lastLook, openPickups, pageProposals } from './backlog-store.ts';
 import { GitHubRefused, type editComment, type postComment, type setLabels } from './github.ts';
 import { keepErrors, keepRead, keptRead, startRefresh, type BacklogRead, type GithubRead } from './github-read-store.ts';
-import { addAnswer, answersFor, claim, claimComment, commentDone, commentFailed, commentsDue, confirm, endWork, findWork, giveUp, historyFor, historyOfRecord, importWork, openWork, serviceClaims, setStatus, startAgain, unclaim, unclaimedAnswers, unclaimedOlderThan, type CommentDue, type ItemRef } from './store.ts';
+import { addAnswer, answersFor, claim, claimComment, commentDone, commentFailed, commentGaveUp, commentsDue, confirm, endWork, findWork, giveUp, historyFor, historyOfRecord, importWork, openWork, serviceClaims, setStatus, startAgain, unclaim, unclaimedAnswers, unclaimedOlderThan, type CommentDue, type ItemRef } from './store.ts';
 import { message } from '../shared/helpers.ts';
 
 export type { BoardPage };
@@ -40,6 +40,10 @@ export const FRESH_MS = 60_000;
 export const REFRESH_GAP_MS = 30_000;
 /** A claim on a closing comment older than this belongs to a load that never finished, and another load takes it over. */
 const COMMENT_CLAIM_STALE_MS = 10 * 60_000;
+
+/** GitHub will never take this comment: the conversation is locked, the repo archived, the item gone or out of reach. A 403 for a rate limit will pass, so it is tried again. */
+const refusedForGood = (e: unknown) =>
+  e instanceof GitHubRefused && [403, 404, 410, 422].includes(e.status) && !/rate limit/i.test(e.message);
 
 const MAX_BODY_BYTES = 64 * 1024;
 
@@ -201,8 +205,9 @@ async function refreshBehind(env: Env, deps: ApiDeps): Promise<void> {
 /**
  * Posts the closing comment of each record that has ended since its last one, or edits the one it posted when a
  * reopened record ends again on the same item. A record that moved to a replacing PR gets a new comment there.
- * Each is claimed first, so two loads at once post it once. A failure is saved for the board to show and keeps the
- * claim, so a load tries again only once the claim is stale. Never fails.
+ * Each is claimed first, so two loads at once post it once. When GitHub will never take it, the board gives up without
+ * a word. Any other failure is saved for the board to show and keeps the claim, so a load tries again only once the
+ * claim is stale. Never fails.
  */
 async function postClosingComments(env: Env, deps: ApiDeps, due: CommentDue[]): Promise<void> {
   for (const c of due) {
@@ -231,6 +236,10 @@ async function postClosingComments(env: Env, deps: ApiDeps, due: CommentDue[]): 
       if (id === null) id = await deps.postComment(env.GITHUB_TOKEN, c.repo, c.number, body);
       await commentDone(env.DB, c.id, claimedAt, { commentId: id, number: c.number, endedAt: c.endedAt });
     } catch (e) {
+      if (refusedForGood(e)) {
+        await commentGaveUp(env.DB, c.id, claimedAt, c.endedAt).catch(() => undefined);
+        continue;
+      }
       const why = `Couldn't ${id === null ? 'post' : 'edit'} the closing comment on ${itemKey(c.repo, c.number)}: ${message(e)}`;
       await commentFailed(env.DB, c.id, claimedAt, why.replace(/\s+/g, ' ')).catch(() => undefined);
     }
