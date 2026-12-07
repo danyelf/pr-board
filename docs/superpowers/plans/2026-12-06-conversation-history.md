@@ -112,7 +112,7 @@ INSERT INTO history_start (at) VALUES (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
 ```ts
 export type HistoryEntry =
   | { kind: 'status'; at: string; gate: Gate; state: State; ask: string; questions: Question[] | null; toTest: string | null; backReason: string | null; replaces: number | null }
-  | { kind: 'answer'; at: string; approval: string | null; picks: { n: number; question: string | null; choice: string; tookDefault: boolean | null }[]; note: string; rebase: boolean }
+  | { kind: 'answer'; at: string; approval: string | null; picks: { n: number; question: string | null; choice: string; defaultChoice: string | null; tookDefault: boolean | null }[]; note: string; rebase: boolean }
   | { kind: 'event'; at: string; text: string };
 
 export interface RecordHistoryView {
@@ -127,13 +127,13 @@ export function buildHistory(src: HistorySource): RecordHistoryView;
 
 Rules:
 - A `status` row with `change.confirmed` is skipped. A `status` row without `change.questions` gives `questions: null`. A `switch-over` row gives a status entry from `change.imported` and `change.ask`.
-- An answer's picks: look up the `status` row whose `change.to.version` (or the switch-over's `imported.version`) equals the answer's `version`; `question`/`tookDefault` are `null` when that row has no questions. Set `olderQuestionsLost` when any answer has a pick with `question === null`.
+- An answer's picks: look up the `status` row whose `change.to.version` (or the switch-over's `imported.version`) equals the answer's `version`; `question`, `defaultChoice` and `tookDefault` are `null` when that row has no questions. Set `olderQuestionsLost` when any answer has a pick with `question === null`.
 - Answers come from `src.answers` (they carry the note); the `answer` log rows are not used for content.
 - Events, with plain text: `claim` → "A session picked up the answers" / "The Mac service picked up the answers" (`by`); `service` with `gaveUp` → "The session gave up"; `start-again` → "You started it again on the Mac"; `service` with `unclaimed` is skipped; the end row (`change.ended`) → "Merged" / "Closed".
 - Entries are merged in time order (answers by `at`, log rows by `at`, log before answer on a tie). A new round starts at each status entry whose gate differs from the previous status's gate, or that follows an answer; the round's `gate` and `at` are that status's.
 
 - [ ] **Step 1: Write the failing tests** using hand-made `HistorySource` objects (no database):
-  - `matches an answer to the question it answered by version`: status v1 with question 2 "Show the Hebrew? (**no** | yes)", answer v1 `{ '2': 'yes' }` → pick `{ n: 2, question: 'Show the Hebrew?', choice: 'yes', tookDefault: false }`.
+  - `matches an answer to the question it answered by version`: status v1 with question 2 "Show the Hebrew? (**no** | yes)", answer v1 `{ '2': 'yes' }` → pick `{ n: 2, question: 'Show the Hebrew?', choice: 'yes', defaultChoice: 'no', tookDefault: false }`.
   - `shows an older answer without its question and says so`: status v1 log row with no `questions`, answer v1 `{ '1': 'red' }` → pick `question: null`, `olderQuestionsLost: true`.
   - `groups a status with the answers that follow it, and starts a round when the gate changes`: design paused v1, answer, design handed-off v2, approval answer, implementation working v3 → rounds' gates `['design', 'design', 'implementation']`.
   - `skips confirmations and unclaims, and names the end`: an `ok` row and an `unclaimed` row produce nothing; an `ended: 'merged'` row gives event text `'Merged'`.
