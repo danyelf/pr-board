@@ -564,3 +564,47 @@ export async function historyFor(db: Db, ref: ItemRef): Promise<RecordHistory[]>
   }
   return out;
 }
+
+export interface CommentDue {
+  id: number;
+  repo: string;
+  number: number;
+  /** The comment already posted for an earlier end, to edit; null when none was posted. */
+  commentId: number | null;
+  endedAt: string;
+}
+
+/**
+ * Ended records whose closing comment doesn't cover their end yet: never posted, or posted before the record was
+ * reopened and ended again. Only records that ended since the board began keeping history get one.
+ */
+export async function commentsDue(db: Db): Promise<CommentDue[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT id, repo, COALESCE(pr, issue) AS number, comment_id, ended_at FROM work
+       WHERE ended_at >= (SELECT at FROM history_start) AND (comment_ended_at IS NULL OR comment_ended_at <> ended_at) ORDER BY id`,
+    )
+    .all<{ id: number; repo: string; number: number; comment_id: number | null; ended_at: string }>();
+  return results.map((r) => ({ id: r.id, repo: r.repo, number: r.number, commentId: r.comment_id, endedAt: r.ended_at }));
+}
+
+/**
+ * Claims the closing comment of a record, so two board loads at once can't both post it. A claim older than
+ * `staleBefore` belongs to a load that never finished, and can be taken over. True when this call took the claim.
+ */
+export async function claimComment(db: Db, workId: number, endedAt: string, now: string, staleBefore: string): Promise<boolean> {
+  const results = (await db.batch([
+    db
+      .prepare('UPDATE work SET comment_claimed_at = ? WHERE id = ? AND ended_at = ? AND (comment_claimed_at IS NULL OR comment_claimed_at < ?) RETURNING id')
+      .bind(now, workId, endedAt, staleBefore),
+  ])) as Written[];
+  return results[0]!.results.length > 0;
+}
+
+/** Releases the claim. With a comment id, the comment was posted or edited and now covers the record's end at `endedAt`. */
+export async function commentDone(db: Db, workId: number, commentId: number | null, endedAt: string): Promise<void> {
+  const stmt = commentId === null
+    ? db.prepare('UPDATE work SET comment_claimed_at = NULL WHERE id = ?').bind(workId)
+    : db.prepare('UPDATE work SET comment_id = ?, comment_ended_at = ?, comment_claimed_at = NULL WHERE id = ?').bind(commentId, endedAt, workId);
+  await db.batch([stmt]);
+}

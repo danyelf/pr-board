@@ -2,8 +2,8 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { GAVE_UP_ASK, SERVICE_WORKING_ASK, START_AGAIN_ASK, WORKING_ASK } from '../src/shared/names.ts';
 import { Refused, type AnswerInput, type AnswerRow, type SetInput } from '../src/shared/work.ts';
 import {
-  addAnswer, claim, confirm, endWork, findWork, giveUp, historyFor, importWork, openWork, serviceClaims, setStatus, startAgain, unclaim,
-  unclaimedAnswers, unclaimedOlderThan, type Db,
+  addAnswer, claim, claimComment, commentDone, commentsDue, confirm, endWork, findWork, giveUp, historyFor, importWork, openWork, serviceClaims,
+  setStatus, startAgain, unclaim, unclaimedAnswers, unclaimedOlderThan, type Db,
 } from '../src/worker/store.ts';
 import { sqliteDb } from './sqlite-d1.ts';
 
@@ -713,5 +713,62 @@ describe('historyFor', () => {
     const second = await setStatus(db, { repo: 'o/r', n: 3 }, input({ isPr: false, issue: null }), T2);
     const history = await historyFor(db, { repo: 'o/r', n: 3 });
     expect(history.map((h) => h.record.id)).toEqual([second.record.id, record.id]);
+  });
+});
+
+describe('the closing comment', () => {
+  const startHistory = (at: string) => db.prepare('UPDATE history_start SET at = ?').bind(at).run();
+
+  it('is due only for records that ended since the board began keeping history', async () => {
+    await startHistory(T1);
+    const before = await setStatus(db, { repo: 'o/r', n: 4 }, input(), T0);
+    await endWork(db, before.record.id, 'merged', T0);
+    await setStatus(db, { repo: 'o/r', n: 6 }, input(), T0);
+    const ended = await setStatus(db, PR, input(), T0);
+    await endWork(db, ended.record.id, 'merged', T2);
+    expect(await commentsDue(db)).toEqual([{ id: ended.record.id, repo: 'o/r', number: 5, commentId: null, endedAt: T2 }]);
+  });
+
+  it('can be claimed once, and again only once the claim is stale', async () => {
+    await startHistory(T0);
+    const { record } = await setStatus(db, PR, input(), T0);
+    await endWork(db, record.id, 'merged', T1);
+    expect(await claimComment(db, record.id, T1, T2, T1)).toBe(true);
+    expect(await claimComment(db, record.id, T1, T2, T1)).toBe(false);
+    expect(await claimComment(db, record.id, T1, T3, T3)).toBe(true);
+  });
+
+  it('is not claimed for an ended_at the record no longer has', async () => {
+    await startHistory(T0);
+    const { record } = await setStatus(db, PR, input(), T0);
+    await endWork(db, record.id, 'merged', T1);
+    expect(await claimComment(db, record.id, T0, T2, T1)).toBe(false);
+  });
+
+  it('is no longer due once posted, and due again with its id when a reopened record ends again', async () => {
+    await startHistory(T0);
+    const old = { repo: 'o/r', n: 7 };
+    const { record } = await setStatus(db, old, input(), T0);
+    await endWork(db, record.id, 'closed', T1);
+    expect(await claimComment(db, record.id, T1, T1, T0)).toBe(true);
+    await commentDone(db, record.id, 77, T1);
+    expect(await commentsDue(db)).toEqual([]);
+
+    await setStatus(db, PR, input({ replaces: 7 }), T2);
+    expect(await commentsDue(db)).toEqual([]);
+    await endWork(db, record.id, 'merged', T3);
+    expect(await commentsDue(db)).toEqual([{ id: record.id, repo: 'o/r', number: 5, commentId: 77, endedAt: T3 }]);
+    // The claim was cleared when the comment was posted, so the edit can claim it straight away.
+    expect(await claimComment(db, record.id, T3, T3, T0)).toBe(true);
+  });
+
+  it('a failed post clears the claim and leaves it due', async () => {
+    await startHistory(T0);
+    const { record } = await setStatus(db, PR, input(), T0);
+    await endWork(db, record.id, 'merged', T1);
+    expect(await claimComment(db, record.id, T1, T2, T0)).toBe(true);
+    await commentDone(db, record.id, null, T1);
+    expect(await commentsDue(db)).toHaveLength(1);
+    expect(await claimComment(db, record.id, T1, T2, T0)).toBe(true);
   });
 });

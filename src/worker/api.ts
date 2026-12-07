@@ -3,15 +3,16 @@
 import { buildBacklog, type BoardPage } from '../shared/backlog-view.ts';
 import type { Facts } from '../shared/facts.ts';
 import { buildHistory, type HistoryPage } from '../shared/history.ts';
+import { commentBody } from '../shared/history-comment.ts';
 import { buildView, type BoardView, type CardView } from '../shared/view.ts';
 import { GATES, STATES, Refused, itemKey, recordNumber, type AnswerInput, type SetInput, type StatusInput, type WorkRecord } from '../shared/work.ts';
 import type { Caller, Env } from './access.ts';
 import { BadRequest } from './bad-request.ts';
 import { BACKLOG_CLAUDE_GET, BACKLOG_CLAUDE_POST, BACKLOG_OWNER_POST, handleBacklog } from './backlog-api.ts';
 import { endPickup, lastLook, openPickups, pageProposals } from './backlog-store.ts';
-import type { setLabels } from './github.ts';
+import type { editComment, postComment, setLabels } from './github.ts';
 import { keepErrors, keepRead, keptRead, startRefresh, type BacklogRead, type GithubRead } from './github-read-store.ts';
-import { addAnswer, answersFor, claim, confirm, endWork, findWork, giveUp, historyFor, importWork, openWork, serviceClaims, setStatus, startAgain, unclaim, unclaimedAnswers, unclaimedOlderThan, type ItemRef } from './store.ts';
+import { addAnswer, answersFor, claim, claimComment, commentDone, commentsDue, confirm, endWork, findWork, giveUp, historyFor, importWork, openWork, serviceClaims, setStatus, startAgain, unclaim, unclaimedAnswers, unclaimedOlderThan, type ItemRef } from './store.ts';
 import { message } from '../shared/helpers.ts';
 
 export type { BoardPage };
@@ -29,12 +30,16 @@ export interface ApiDeps {
   waitUntil: (p: Promise<unknown>) => void;
   /** Reads each repo's open issues from GitHub, for the backlog's counts. */
   backlogIssues: (env: Env, repos: string[]) => Promise<BacklogRead>;
+  postComment: typeof postComment;
+  editComment: typeof editComment;
 }
 
 /** A kept GitHub read younger than this is shown as current; an older one is shown while a fresh read runs behind it. */
 export const FRESH_MS = 60_000;
 /** A fresh read that started less than this long ago is left to finish rather than another started. */
 export const REFRESH_GAP_MS = 30_000;
+/** A claim on a closing comment older than this belongs to a load that never finished, and another load takes it over. */
+const COMMENT_CLAIM_STALE_MS = 10 * 60_000;
 
 const MAX_BODY_BYTES = 64 * 1024;
 
@@ -193,6 +198,40 @@ async function refreshBehind(env: Env, deps: ApiDeps): Promise<void> {
   }
 }
 
+/**
+ * Posts the closing comment of each record that has ended since its last one, or edits the one it posted when a
+ * reopened record ends again. Each is claimed first, so two loads at once post it once. A failure releases the claim,
+ * and a later load tries again. Never fails.
+ */
+async function postClosingComments(env: Env, deps: ApiDeps): Promise<void> {
+  let due: Awaited<ReturnType<typeof commentsDue>>;
+  try {
+    due = await commentsDue(env.DB);
+  } catch {
+    return;
+  }
+  for (const c of due) {
+    const nowDate = deps.now();
+    const staleBefore = new Date(nowDate.getTime() - COMMENT_CLAIM_STALE_MS).toISOString();
+    try {
+      if (!(await claimComment(env.DB, c.id, c.endedAt, nowDate.toISOString(), staleBefore))) continue;
+    } catch {
+      continue;
+    }
+    try {
+      const found = (await historyFor(env.DB, { repo: c.repo, n: c.number })).find((h) => h.record.id === c.id);
+      if (!found) throw new Error(`No history for ${itemKey(c.repo, c.number)}`);
+      const body = commentBody(buildHistory(found));
+      let id = c.commentId;
+      if (id === null) id = await deps.postComment(env.GITHUB_TOKEN, c.repo, c.number, body);
+      else await deps.editComment(env.GITHUB_TOKEN, c.repo, id, body);
+      await commentDone(env.DB, c.id, id, c.endedAt);
+    } catch {
+      await commentDone(env.DB, c.id, null, c.endedAt).catch(() => undefined);
+    }
+  }
+}
+
 /** The page, and a Server-Timing header saying where the time went. */
 async function board(env: Env, deps: ApiDeps): Promise<{ page: BoardPage; timing: string }> {
   const started = Date.now();
@@ -210,6 +249,8 @@ async function board(env: Env, deps: ApiDeps): Promise<{ page: BoardPage; timing
     // Only an item whose facts were read can be said to have closed. Old facts can say so too: what merged stays merged.
     if (f && (f.merged || f.closedAt !== null)) await endWork(env.DB, r.id, f.merged ? 'merged' : 'closed', now);
   }
+  // On every load, not only when something ended just now, so a comment that failed is tried again.
+  deps.waitUntil(postClosingComments(env, deps));
   // A picked-up issue closed on GitHub needs no session any more.
   const closed = pickups.filter((u) => byKey.get(itemKey(u.repo, u.issue))?.closedAt);
   for (const u of closed) await endPickup(env.DB, u.id, now);

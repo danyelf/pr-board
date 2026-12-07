@@ -1,7 +1,7 @@
 import type { JWTVerifyGetKey } from 'jose';
 import { caller, type Env } from './access.ts';
 import { handleApi, type ApiDeps, type FactsResult } from './api.ts';
-import { fetchBacklogIssues, fetchFacts, setLabels } from './github.ts';
+import { editComment, fetchBacklogIssues, fetchFacts, postComment, setLabels } from './github.ts';
 import type { ItemRef } from './store.ts';
 import { message } from '../shared/helpers.ts';
 import { recordNumber, type WorkRecord } from '../shared/work.ts';
@@ -89,6 +89,8 @@ interface Deps {
   fetchFacts?: typeof fetchFacts;
   fetchBacklogIssues?: typeof fetchBacklogIssues;
   setLabels?: typeof setLabels;
+  postComment?: typeof postComment;
+  editComment?: typeof editComment;
   getKey?: JWTVerifyGetKey;
   now?: () => Date;
 }
@@ -119,6 +121,8 @@ export function makeHandler(deps: Deps = {}): Handler {
           setLabels: deps.setLabels ?? setLabels,
           waitUntil: (p) => ctx?.waitUntil(p),
           backlogIssues: loadBacklog,
+          postComment: deps.postComment ?? postComment,
+          editComment: deps.editComment ?? editComment,
         };
         return withHeaders(await handleApi(req, env, who, apiDeps));
       }

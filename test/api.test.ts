@@ -30,11 +30,15 @@ interface Harness {
   labelCalls: { number: number; add: string[]; remove: string[] }[];
   waiting: Promise<unknown>[];
   askedExtra: ItemRef[][];
+  posted: { repo: string; n: number; body: string }[];
+  edited: { repo: string; id: number; body: string }[];
+  /** When set, the next postComment throws it. */
+  postFails: Error | null;
 }
 
 function harness(): Harness {
   const db = sqliteDb();
-  const h: Harness = { db, env: { DB: db, GITHUB_TOKEN: 't' } as Env, items: [], githubErrors: [], at: NOW, hold: null, labelCalls: [], waiting: [], askedExtra: [], deps: undefined as never };
+  const h: Harness = { db, env: { DB: db, GITHUB_TOKEN: 't' } as Env, items: [], githubErrors: [], at: NOW, hold: null, labelCalls: [], waiting: [], askedExtra: [], posted: [], edited: [], postFails: null, deps: undefined as never };
   h.deps = {
     now: () => h.at,
     facts: async (_env, _records, extra) => {
@@ -49,6 +53,16 @@ function harness(): Harness {
       h.waiting.push(p);
     },
     backlogIssues: async () => ({ repos: [], errors: [] }),
+    postComment: async (_token, repo, n, body) => {
+      const fails = h.postFails;
+      h.postFails = null;
+      if (fails) throw fails;
+      h.posted.push({ repo, n, body });
+      return 77;
+    },
+    editComment: async (_token, repo, id, body) => {
+      h.edited.push({ repo, id, body });
+    },
   };
   return h;
 }
@@ -332,6 +346,53 @@ describe('the API', () => {
     });
   });
 
+  describe('/api/board and the closing comment', () => {
+    /** Waits for everything the API queued, including what the queued work queues in turn. */
+    async function settle(): Promise<void> {
+      while (h.waiting.length > 0) await Promise.all(h.waiting.splice(0));
+    }
+    async function seedMerged(): Promise<void> {
+      await h.db.prepare("UPDATE history_start SET at = '2026-01-01T00:00:00.000Z'").run();
+      await seedPaused(h);
+      await settle();
+      h.items = [facts({ number: 5, merged: true, closedAt: NOW_ISO })];
+    }
+
+    it('posts one comment, with the history link, even when two loads end the work at once', async () => {
+      await seedMerged();
+      await Promise.all([call(h, 'owner', 'GET', '/api/board'), call(h, 'owner', 'GET', '/api/board')]);
+      await settle();
+      assert.equal(h.posted.length, 1);
+      assert.equal(h.posted[0]!.repo, 'o/r');
+      assert.equal(h.posted[0]!.n, 5);
+      assert.match(h.posted[0]!.body, /\/history\/o\/r\/5/);
+    });
+
+    it('tries again on a later load when the post fails', async () => {
+      await seedMerged();
+      h.postFails = new Error('GitHub said 502 Bad Gateway');
+      await call(h, 'owner', 'GET', '/api/board');
+      await settle();
+      assert.equal(h.posted.length, 0);
+      await call(h, 'owner', 'GET', '/api/board');
+      await settle();
+      assert.equal(h.posted.length, 1);
+    });
+
+    it('edits the comment it posted when the record ends again', async () => {
+      await seedMerged();
+      await call(h, 'owner', 'GET', '/api/board');
+      await settle();
+      assert.equal(h.posted.length, 1);
+      await h.db.prepare("UPDATE work SET ended_at = '2026-11-21T00:00:00.000Z'").run();
+      await call(h, 'owner', 'GET', '/api/board');
+      await settle();
+      assert.equal(h.posted.length, 1);
+      assert.deepEqual(h.edited.map((e) => ({ repo: e.repo, id: e.id })), [{ repo: 'o/r', id: 77 }]);
+      assert.match(h.edited[0]!.body, /\/history\/o\/r\/5/);
+    });
+  });
+
   describe('/api/board and the kept GitHub read', () => {
     const later = (ms: number) => new Date(NOW.getTime() + ms);
     type Page = { everything: { key: string; title: string | null }[]; errors: string[]; github: { readAt: string; refreshing: boolean } };
@@ -373,7 +434,10 @@ describe('the API', () => {
       h.at = later(30_000);
       const { page, timing } = await load();
       assert.equal(h.askedExtra.length, 0);
-      assert.equal(h.waiting.length, 0);
+      // Only the closing comments are queued, as on every load.
+      assert.equal(h.waiting.length, 1);
+      await finishBehind();
+      assert.equal(h.labelCalls.length, 0);
       assert.deepEqual(page.github, { readAt: NOW_ISO, refreshing: false });
       assert.match(timing!, /desc="kept read, 30 s old"/);
     });
@@ -414,10 +478,11 @@ describe('the API', () => {
       await load();
       h.at = later(149_000);
       await load();
-      assert.equal(h.waiting.length, 1);
+      // Each load also queues the closing comments, so the fresh reads are what is queued beyond one per load.
+      assert.equal(h.waiting.length - 2, 1);
       h.at = later(151_000);
       await load();
-      assert.equal(h.waiting.length, 2);
+      assert.equal(h.waiting.length - 3, 2);
       release();
       await finishBehind();
     });
