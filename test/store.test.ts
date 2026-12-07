@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { GAVE_UP_ASK, SERVICE_WORKING_ASK, START_AGAIN_ASK, WORKING_ASK } from '../src/shared/names.ts';
 import { Refused, type AnswerInput, type AnswerRow, type SetInput } from '../src/shared/work.ts';
 import {
-  addAnswer, claim, confirm, endWork, findWork, giveUp, importWork, openWork, serviceClaims, setStatus, startAgain, unclaim,
+  addAnswer, claim, confirm, endWork, findWork, giveUp, historyFor, importWork, openWork, serviceClaims, setStatus, startAgain, unclaim,
   unclaimedAnswers, unclaimedOlderThan, type Db,
 } from '../src/worker/store.ts';
 import { sqliteDb } from './sqlite-d1.ts';
@@ -688,5 +688,30 @@ describe('the log', () => {
     const { record } = await setStatus(db, PR, input(), T0);
     await expect(addAnswer(db, PR, answer({ version: 9 }), T1)).rejects.toThrow(Refused);
     expect(await logs(db, record.id)).toHaveLength(1);
+  });
+});
+
+describe('historyFor', () => {
+  it('returns nothing for an item the board never had', async () => {
+    expect(await historyFor(db, PR)).toEqual([]);
+  });
+
+  it("returns every log row and every answer, not only the current version's", async () => {
+    await setStatus(db, PR, input(), T0);
+    await addAnswer(db, PR, answer(), T1);
+    await setStatus(db, PR, input({ state: 'handed-off', questions: [] }), T2);
+    const history = await historyFor(db, PR);
+    expect(history).toHaveLength(1);
+    expect(history[0]!.log.map((l) => l.actor)).toEqual(['status', 'answer', 'status']);
+    expect(history[0]!.answers).toHaveLength(1);
+    expect(history[0]!.log[0]!.change.questions).toBeTruthy();
+  });
+
+  it('finds a record by its issue as well as its PR, and ended records too, newest first', async () => {
+    const { record } = await setStatus(db, PR, input({ issue: 3 }), T0);
+    await endWork(db, record.id, 'closed', T1);
+    const second = await setStatus(db, { repo: 'o/r', n: 3 }, input({ isPr: false, issue: null }), T2);
+    const history = await historyFor(db, { repo: 'o/r', n: 3 });
+    expect(history.map((h) => h.record.id)).toEqual([second.record.id, record.id]);
   });
 });

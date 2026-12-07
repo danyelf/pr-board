@@ -536,3 +536,31 @@ export async function importWork(
   ])) as Written[];
   return recordById(db, results[0]!.results[0]!.id);
 }
+
+export interface LogEntry {
+  at: string;
+  actor: string;
+  change: Record<string, unknown>;
+}
+
+export interface RecordHistory {
+  record: WorkRecord;
+  log: LogEntry[];
+  answers: AnswerRow[];
+}
+
+/** Every record of a PR or issue, open or ended, newest first, each with all its log rows and all its answers. */
+export async function historyFor(db: Db, ref: ItemRef): Promise<RecordHistory[]> {
+  const rows = (await db.prepare('SELECT * FROM work WHERE repo = ? AND (pr = ? OR issue = ?) ORDER BY id DESC').bind(ref.repo, ref.n, ref.n).all<WorkRow>()).results;
+  const out: RecordHistory[] = [];
+  for (const row of rows) {
+    const log = (await db.prepare('SELECT at, actor, change FROM log WHERE work_id = ? ORDER BY id').bind(row.id).all<{ at: string; actor: string; change: string }>()).results;
+    const answers = (await db.prepare('SELECT * FROM answer WHERE work_id = ? ORDER BY id').bind(row.id).all<AnswerDbRow>()).results;
+    out.push({
+      record: toRecord(row),
+      log: log.map((l) => ({ at: l.at, actor: l.actor, change: JSON.parse(l.change) })),
+      answers: answers.map(toAnswer),
+    });
+  }
+  return out;
+}
