@@ -368,15 +368,55 @@ describe('the API', () => {
       assert.match(h.posted[0]!.body, /\/history\/o\/r\/5/);
     });
 
-    it('tries again on a later load when the post fails', async () => {
+    /** Loads the board, waits for what it queued, and returns its error lines. */
+    async function load(): Promise<string[]> {
+      const res = await call(h, 'owner', 'GET', '/api/board');
+      const errors = ((await res.json()) as { errors: string[] }).errors;
+      await settle();
+      return errors;
+    }
+    const failure = "Couldn't post the closing comment on o/r#5: GitHub said 502 Bad Gateway";
+
+    it('keeps a failed post claimed for ten minutes, shows why on the board, then tries again', async () => {
       await seedMerged();
       h.postFails = new Error('GitHub said 502 Bad Gateway');
-      await call(h, 'owner', 'GET', '/api/board');
-      await settle();
+      await load();
       assert.equal(h.posted.length, 0);
-      await call(h, 'owner', 'GET', '/api/board');
-      await settle();
+      const row = await h.db.prepare('SELECT comment_claimed_at, comment_error FROM work').first<{ comment_claimed_at: string | null; comment_error: string | null }>();
+      assert.equal(row?.comment_claimed_at, NOW_ISO);
+      assert.equal(row?.comment_error, failure);
+
+      h.at = new Date(NOW.getTime() + 9 * 60_000);
+      assert.ok((await load()).includes(failure));
+      assert.equal(h.posted.length, 0);
+
+      h.at = new Date(NOW.getTime() + 11 * 60_000);
+      await load();
       assert.equal(h.posted.length, 1);
+      assert.ok(!(await load()).includes(failure));
+      const after = await h.db.prepare('SELECT comment_error FROM work').first<{ comment_error: string | null }>();
+      assert.equal(after?.comment_error, null);
+    });
+
+    it('posts a new comment on the PR that replaced the one the first comment is on', async () => {
+      await h.db.prepare("UPDATE history_start SET at = '2026-01-01T00:00:00.000Z'").run();
+      h.items = [facts({ number: 7 })];
+      assert.equal((await call(h, 'claude', 'POST', '/api/status', { ...STATUS, number: 7 })).status, 200);
+      await settle();
+      h.items = [facts({ number: 7, closedAt: NOW_ISO })];
+      await load();
+      await load();
+      assert.deepEqual(h.posted.map((p) => p.n), [7]);
+
+      h.at = new Date(NOW.getTime() + 60 * 60_000);
+      h.items = [facts({ number: 5 })];
+      assert.equal((await call(h, 'claude', 'POST', '/api/status', { ...STATUS, noDesign: false, replaces: 7 })).status, 200);
+      await settle();
+      h.items = [facts({ number: 5, merged: true, closedAt: h.at.toISOString() })];
+      await load();
+      await load();
+      assert.deepEqual(h.posted.map((p) => p.n), [7, 5]);
+      assert.equal(h.edited.length, 0);
     });
 
     it('edits the comment it posted when the record ends again', async () => {

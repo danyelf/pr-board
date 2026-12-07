@@ -12,7 +12,7 @@ import { BACKLOG_CLAUDE_GET, BACKLOG_CLAUDE_POST, BACKLOG_OWNER_POST, handleBack
 import { endPickup, lastLook, openPickups, pageProposals } from './backlog-store.ts';
 import type { editComment, postComment, setLabels } from './github.ts';
 import { keepErrors, keepRead, keptRead, startRefresh, type BacklogRead, type GithubRead } from './github-read-store.ts';
-import { addAnswer, answersFor, claim, claimComment, commentDone, commentsDue, confirm, endWork, findWork, giveUp, historyFor, importWork, openWork, serviceClaims, setStatus, startAgain, unclaim, unclaimedAnswers, unclaimedOlderThan, type ItemRef } from './store.ts';
+import { addAnswer, answersFor, claim, claimComment, commentDone, commentFailed, commentsDue, confirm, endWork, findWork, giveUp, historyFor, importWork, openWork, serviceClaims, setStatus, startAgain, unclaim, unclaimedAnswers, unclaimedOlderThan, type ItemRef } from './store.ts';
 import { message } from '../shared/helpers.ts';
 
 export type { BoardPage };
@@ -200,8 +200,9 @@ async function refreshBehind(env: Env, deps: ApiDeps): Promise<void> {
 
 /**
  * Posts the closing comment of each record that has ended since its last one, or edits the one it posted when a
- * reopened record ends again. Each is claimed first, so two loads at once post it once. A failure releases the claim,
- * and a later load tries again. Never fails.
+ * reopened record ends again on the same item. A record that moved to a replacing PR gets a new comment there.
+ * Each is claimed first, so two loads at once post it once. A failure is saved for the board to show and keeps the
+ * claim, so a load tries again only once the claim is stale. Never fails.
  */
 async function postClosingComments(env: Env, deps: ApiDeps): Promise<void> {
   let due: Awaited<ReturnType<typeof commentsDue>>;
@@ -212,22 +213,25 @@ async function postClosingComments(env: Env, deps: ApiDeps): Promise<void> {
   }
   for (const c of due) {
     const nowDate = deps.now();
+    const claimedAt = nowDate.toISOString();
     const staleBefore = new Date(nowDate.getTime() - COMMENT_CLAIM_STALE_MS).toISOString();
     try {
-      if (!(await claimComment(env.DB, c.id, c.endedAt, nowDate.toISOString(), staleBefore))) continue;
+      if (!(await claimComment(env.DB, c.id, c.endedAt, claimedAt, staleBefore))) continue;
     } catch {
       continue;
     }
+    const edit = c.commentId !== null && c.commentNumber === c.number ? c.commentId : null;
     try {
       const found = (await historyFor(env.DB, { repo: c.repo, n: c.number })).find((h) => h.record.id === c.id);
-      if (!found) throw new Error(`No history for ${itemKey(c.repo, c.number)}`);
+      if (!found) throw new Error('its history is missing');
       const body = commentBody(buildHistory(found));
-      let id = c.commentId;
+      let id = edit;
       if (id === null) id = await deps.postComment(env.GITHUB_TOKEN, c.repo, c.number, body);
       else await deps.editComment(env.GITHUB_TOKEN, c.repo, id, body);
-      await commentDone(env.DB, c.id, id, c.endedAt);
-    } catch {
-      await commentDone(env.DB, c.id, null, c.endedAt).catch(() => undefined);
+      await commentDone(env.DB, c.id, claimedAt, { commentId: id, number: c.number, endedAt: c.endedAt });
+    } catch (e) {
+      const why = `Couldn't ${edit === null ? 'post' : 'edit'} the closing comment on ${itemKey(c.repo, c.number)}: ${message(e)}`;
+      await commentFailed(env.DB, c.id, claimedAt, why.replace(/\s+/g, ' ')).catch(() => undefined);
     }
   }
 }
@@ -249,8 +253,9 @@ async function board(env: Env, deps: ApiDeps): Promise<{ page: BoardPage; timing
     // Only an item whose facts were read can be said to have closed. Old facts can say so too: what merged stays merged.
     if (f && (f.merged || f.closedAt !== null)) await endWork(env.DB, r.id, f.merged ? 'merged' : 'closed', now);
   }
-  // On every load, not only when something ended just now, so a comment that failed is tried again.
+  // On every load, not only when something ended just now, so a comment that failed is tried again once its claim is stale.
   deps.waitUntil(postClosingComments(env, deps));
+  const commentErrors = (await commentsDue(env.DB)).flatMap((c) => (c.error === null ? [] : [c.error]));
   // A picked-up issue closed on GitHub needs no session any more.
   const closed = pickups.filter((u) => byKey.get(itemKey(u.repo, u.issue))?.closedAt);
   for (const u of closed) await endPickup(env.DB, u.id, now);
@@ -259,7 +264,7 @@ async function board(env: Env, deps: ApiDeps): Promise<{ page: BoardPage; timing
 
   const backlog = buildBacklog(look, await pageProposals(env.DB), pickups.filter((u) => !closed.includes(u)), records, read.backlog.repos, read.facts, nowDate);
   const page: BoardPage = {
-    ...view, errors: [...view.errors, ...read.backlog.errors], backlog,
+    ...view, errors: [...view.errors, ...read.backlog.errors, ...commentErrors], backlog,
     github: { readAt: read.readAt, refreshing: read.refreshing },
   };
   const ageS = Math.round((nowDate.getTime() - Date.parse(read.readAt)) / 1000);

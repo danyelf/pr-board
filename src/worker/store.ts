@@ -569,9 +569,13 @@ export interface CommentDue {
   id: number;
   repo: string;
   number: number;
-  /** The comment already posted for an earlier end, to edit; null when none was posted. */
+  /** The comment already posted for an earlier end; null when none was posted. */
   commentId: number | null;
+  /** The item that comment is on, which differs from `number` once a replacing PR took the record over. */
+  commentNumber: number | null;
   endedAt: string;
+  /** Why the last try to post or edit failed, if it did. */
+  error: string | null;
 }
 
 /**
@@ -581,11 +585,13 @@ export interface CommentDue {
 export async function commentsDue(db: Db): Promise<CommentDue[]> {
   const { results } = await db
     .prepare(
-      `SELECT id, repo, COALESCE(pr, issue) AS number, comment_id, ended_at FROM work
+      `SELECT id, repo, COALESCE(pr, issue) AS number, comment_id, comment_number, ended_at, comment_error FROM work
        WHERE ended_at >= (SELECT at FROM history_start) AND (comment_ended_at IS NULL OR comment_ended_at <> ended_at) ORDER BY id`,
     )
-    .all<{ id: number; repo: string; number: number; comment_id: number | null; ended_at: string }>();
-  return results.map((r) => ({ id: r.id, repo: r.repo, number: r.number, commentId: r.comment_id, endedAt: r.ended_at }));
+    .all<{ id: number; repo: string; number: number; comment_id: number | null; comment_number: number | null; ended_at: string; comment_error: string | null }>();
+  return results.map((r) => ({
+    id: r.id, repo: r.repo, number: r.number, commentId: r.comment_id, commentNumber: r.comment_number, endedAt: r.ended_at, error: r.comment_error,
+  }));
 }
 
 /**
@@ -601,10 +607,27 @@ export async function claimComment(db: Db, workId: number, endedAt: string, now:
   return results[0]!.results.length > 0;
 }
 
-/** Releases the claim. With a comment id, the comment was posted or edited and now covers the record's end at `endedAt`. */
-export async function commentDone(db: Db, workId: number, commentId: number | null, endedAt: string): Promise<void> {
-  const stmt = commentId === null
-    ? db.prepare('UPDATE work SET comment_claimed_at = NULL WHERE id = ?').bind(workId)
-    : db.prepare('UPDATE work SET comment_id = ?, comment_ended_at = ?, comment_claimed_at = NULL WHERE id = ?').bind(commentId, endedAt, workId);
-  await db.batch([stmt]);
+/**
+ * The comment was posted or edited and now covers the record's end at `endedAt`: saves where it is, clears any error
+ * and releases the claim. Only while the claim taken at `claimedAt` is still this load's.
+ */
+export async function commentDone(
+  db: Db, workId: number, claimedAt: string, done: { commentId: number; number: number; endedAt: string },
+): Promise<void> {
+  await db.batch([
+    db
+      .prepare(
+        `UPDATE work SET comment_id = ?, comment_number = ?, comment_ended_at = ?, comment_error = NULL, comment_claimed_at = NULL
+         WHERE id = ? AND comment_claimed_at = ?`,
+      )
+      .bind(done.commentId, done.number, done.endedAt, workId, claimedAt),
+  ]);
+}
+
+/**
+ * The post or edit failed: saves why, and keeps the claim, so it is tried again only once the claim is stale.
+ * Only while the claim taken at `claimedAt` is still this load's.
+ */
+export async function commentFailed(db: Db, workId: number, claimedAt: string, error: string): Promise<void> {
+  await db.batch([db.prepare('UPDATE work SET comment_error = ? WHERE id = ? AND comment_claimed_at = ?').bind(error, workId, claimedAt)]);
 }
