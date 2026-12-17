@@ -49,7 +49,7 @@ Anti-goal: a card that says working while no session is working on it.
 - At each look, a session is stopped (SIGTERM, then SIGKILL a minute later, as now) when either:
   - its transcript has not changed for **30 minutes** (`silenceMinutes` in `service.json`, default from a new `SESSION_SILENCE_MS`), or
   - it has run for **4 hours** (`sessionMinutes`, which keeps its name and now means the hard cap; `SESSION_LIMIT_MS` becomes 4 h).
-- Silence counts from the transcript's modified time, or from the session's start while no transcript exists yet.
+- Silence counts from the newest modified time of the transcript and of its subagents' transcripts (`<session id>/subagents/*.jsonl` beside it, which a subagent the session waits on writes to instead), or from the session's start while no transcript exists yet.
 - When the transcript can't be found (no `--session-id` in its arguments, as for a session an older service started, or `claude` stopped writing transcripts where expected), only the hard cap applies, and the service logs once per session: "⚠️ Expected the transcript of <item>'s session at ~/.claude/projects/*/<uuid>.jsonl, found none. Only the 4 h cap applies to it."
 - `WORKING_STALLS_MS` no longer derives from `SESSION_LIMIT_MS`; it keeps its value of 60 minutes as a constant of its own, since it is about chat sessions.
 
@@ -78,7 +78,7 @@ Not `claude --resume`: a fresh session with a fresh prompt is how every other se
 
 Each prompt the service writes (`promptFor`, `pickupPrompt`, and the two backlog prompts) gets one line:
 
-"The PR Board service stops this session if its transcript goes 30 min without a new entry, or after 4 h in all, and takes every process it started with it. While a long job runs, check on it at least every 10 minutes. Before 4 h are up, write a status saying where things stand and how to resume."
+"The PR Board service stops this session if its transcript goes 30 min without a new entry, or after 4 h in all, and takes every process it started with it. While a long job runs, check on it at least every 10 min. Before 4 h are up, write a status saying where things stand and how to resume."
 
 The numbers come from the config, not written in twice.
 

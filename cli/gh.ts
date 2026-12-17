@@ -62,10 +62,16 @@ export function flattenPages(json: string): unknown[] {
   return Array.isArray(parsed) ? parsed.flat() : [];
 }
 
+/** Reads "owner/repo#N"; null for anything else. */
+export function readFullRef(text: string): Ref | null {
+  const full = /^([^/\s#]+)\/([^/\s#]+)#(\d+)$/.exec(text);
+  return full ? { owner: full[1]!, repo: full[2]!, n: Number(full[3]) } : null;
+}
+
 /** Reads "owner/repo#N", or "#N" (just the number, in the current directory's repo). Throws on anything else. */
 export function readRef(text: string): Ref | { n: number } {
-  const full = /^([^/\s#]+)\/([^/\s#]+)#(\d+)$/.exec(text);
-  if (full) return { owner: full[1]!, repo: full[2]!, n: Number(full[3]) };
+  const full = readFullRef(text);
+  if (full) return full;
   const short = /^#(\d+)$/.exec(text);
   if (!short) throw new Error(`Can't read "${text}" as a reference; use owner/repo#N or #N`);
   return { n: Number(short[1]) };

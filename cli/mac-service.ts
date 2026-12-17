@@ -19,7 +19,7 @@ import { describe } from './answers.ts';
 import { notePrompt, pickupPrompt, proposalPrompt } from './backlog-prompts.ts';
 import { closeComment, pickUp } from './pickup.ts';
 import { BoardError, boardCall, realBoardDeps, where, type BoardDeps } from './board.ts';
-import { OwnerError, gh as realGh, git as realGit, ps as realPs, refString, refuseOwner } from './gh.ts';
+import { OwnerError, gh as realGh, git as realGit, ps as realPs, readFullRef, refString, refuseOwner } from './gh.ts';
 import type { Gh, Ref } from './gh.ts';
 import { message } from '../src/shared/helpers.ts';
 import { POLL_MS, backoff } from './poll.ts';
@@ -431,7 +431,10 @@ export async function main(argv: string[], deps: ServiceDeps): Promise<number> {
       }
       return null;
     }
-    const quiet = deps.now() - (deps.files.modifiedMs(transcript) ?? deps.now());
+    // A subagent the session waits on writes to its own transcript, in <session id>/subagents/ beside the session's.
+    const subagents = join(transcript.slice(0, -'.jsonl'.length), 'subagents');
+    const written = [transcript, ...deps.files.list(subagents).map((f) => join(subagents, f))].map((p) => deps.files.modifiedMs(p) ?? 0);
+    const quiet = deps.now() - (Math.max(...written) || deps.now());
     return quiet >= config.silenceMs ? `its transcript went ${duration(quiet)} without a new entry, after it had run ${duration(s.elapsedMs)}` : null;
   }
 
@@ -499,10 +502,10 @@ export async function main(argv: string[], deps: ServiceDeps): Promise<number> {
     for (const [name, stop] of stops) {
       if (live.has(name)) continue;
       const hint = await stopHint(stop);
-      const item = /^([^/\s]+)\/([^/\s#]+)#(\d+)$/.exec(name);
+      const item = readFullRef(name);
       if (item) {
         try {
-          const { handedBack } = await boardCall<{ handedBack: boolean }>(deps.board, 'POST', '/api/session-stopped', { ...where({ owner: item[1]!, repo: item[2]!, n: Number(item[3]) }), hint });
+          const { handedBack } = await boardCall<{ handedBack: boolean }>(deps.board, 'POST', '/api/session-stopped', { ...where(item), hint });
           if (handedBack) warn(name, `handed the item back to ${OWNER_NAME} on the board, with the ask "${STOPPED_ASK}". ${hint}`);
           else say(name, `its stopped session had already handed the item on, or the item has no record on the board; nothing to hand back. ${hint}`);
         } catch (e) {
@@ -697,7 +700,7 @@ export async function main(argv: string[], deps: ServiceDeps): Promise<number> {
 
   const backlogArgs = ['--model', config.backlogModel];
   /** The last line of every session's prompt: when this service stops it, and what to do about that. */
-  const budget = `The PR Board service stops this session if its transcript goes ${duration(config.silenceMs)} without a new entry, or after ${duration(config.sessionMs)} in all, and takes every process it started with it. While a long job runs, check on it at least every 10 minutes. Before ${duration(config.sessionMs)} are up, write a status saying where things stand and how to resume.`;
+  const budget = `The PR Board service stops this session if its transcript goes ${duration(config.silenceMs)} without a new entry, or after ${duration(config.sessionMs)} in all, and takes every process it started with it. While a long job runs, check on it at least every ${duration(config.silenceMs / 3)}. Before ${duration(config.sessionMs)} are up, write a status saying where things stand and how to resume.`;
 
   /**
    * Starts a session that has been claimed on the board. If it can't start, `giveBack` returns the claim, so the

@@ -566,7 +566,7 @@ describe('mac-service', () => {
     expect(prompt).not.toContain('👀');
     expect(prompt).not.toContain('went silent');
     expect(prompt).not.toContain('was stopped');
-    expect(prompt.split('\n').at(-1)).toBe('The PR Board service stops this session if its transcript goes 30 min without a new entry, or after 4 h in all, and takes every process it started with it. While a long job runs, check on it at least every 10 minutes. Before 4 h are up, write a status saying where things stand and how to resume.');
+    expect(prompt.split('\n').at(-1)).toBe('The PR Board service stops this session if its transcript goes 30 min without a new entry, or after 4 h in all, and takes every process it started with it. While a long job runs, check on it at least every 10 min. Before 4 h are up, write a status saying where things stand and how to resume.');
     expect(r.out).toContain('acme/x#5: started a session (process 4001)');
     // GitHub is only read: the branch, never a reaction or a status.
     expect(w.ghCalls.some((c) => c.line.includes(' -X '))).toBe(false);
@@ -1192,6 +1192,20 @@ describe('mac-service', () => {
       expect(w.signals).toEqual(['SIGTERM -4001']);
       expect(r.err).toMatch(/acme\/x#5: stopping its session \(process 4001\): it ran for 4 h \d+ min, the most a session may run\./);
       expect(r.err).not.toContain('without a new entry');
+    });
+
+    it('counts a subagent writing to its own transcript as the session not being silent', async () => {
+      const w = setup({ sessionMinutes: 120 });
+      w.answer('acme/x#5', 6);
+      let transcript = '';
+      const r = await run(w, [], (n, _, stop) => {
+        if (n === 1) transcript = w.writeTranscript(1, WT);
+        if (transcript) w.transcripts.set(`${transcript.slice(0, -'.jsonl'.length)}/subagents/agent-a1.jsonl`, w.now);
+        if (w.started[0]?.alive) w.now += 20 * MIN;
+        if (n === 10) stop();
+      });
+      expect(r.err).not.toContain('without a new entry');
+      expect(r.err).toContain('acme/x#5: stopping its session (process 4001): it ran for 2 h');
     });
 
     it('applies only the hard cap to a session whose transcript it can’t find, and says so once', async () => {

@@ -481,6 +481,26 @@ describe('sessionStopped', () => {
     expect(await serviceClaims(db)).toEqual([]);
   });
 
+  it('keeps the hint through the next claim, and a later give-up clears it', async () => {
+    await setStatus(db, PR, input({ state: 'working', questions: [] }), T0);
+    await sessionStopped(db, PR, HINT, T1);
+    await addAnswer(db, PR, answer({ choices: {}, note: 'carry on' }), T1);
+    const got = await claim(db, PR, 'service', T2);
+    expect(got.record.stopHint).toBe(HINT);
+    await giveUp(db, got.answers.map((a) => a.id), 'h', T3);
+    expect(await findWork(db, PR)).toMatchObject({ ask: GAVE_UP_ASK, stopHint: null });
+  });
+
+  it('writes no hint when another live claim keeps the record working', async () => {
+    await setStatus(db, PR, input(), T0);
+    await addAnswer(db, PR, answer(), T1);
+    await claim(db, PR, 'session', T1);
+    await addAnswer(db, PR, answer({ choices: {}, note: 'also, wider' }), T2);
+    await claim(db, PR, 'service', T2);
+    expect(await sessionStopped(db, PR, HINT, T3)).toBe(false);
+    expect(await findWork(db, PR)).toMatchObject({ state: 'working', stopHint: null });
+  });
+
   it('leaves alone a record the session had handed on, or one not on the board', async () => {
     await setStatus(db, PR, input(), T0);
     expect(await sessionStopped(db, PR, HINT, T1)).toBe(false);

@@ -504,9 +504,7 @@ export async function handleApi(req: Request, env: Env, who: Caller, deps: ApiDe
         await giveUp(env.DB, ids(b), strOrNull(b, 'hint') ?? '', now);
         return json({});
       }
-      case '/api/session-stopped': {
-        return json({ handedBack: await sessionStopped(env.DB, refOf(b), str(b, 'hint'), now) });
-      }
+      case '/api/session-stopped': return json({ handedBack: await sessionStopped(env.DB, refOf(b), str(b, 'hint'), now) });
       case '/api/import': return await importRecord(env, deps, b);
     }
     return json({ error: 'Not found' }, 404);

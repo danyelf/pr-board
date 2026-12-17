@@ -390,17 +390,19 @@ async function claimedFrom(db: Db, answerIds: number[]): Promise<AnswerDbRow | n
 /**
  * Puts the record back as it was before the claim, or hands it to the owner: it sets the state, the ask and the turn time,
  * but only while no claim other than these answers is still live, so a late note's claim leaves the first claim's work alone.
+ * A `stopHint` (a string, or null to clear it) replaces the record's; left out, the record keeps its own.
  */
-function putRecordBack(db: Db, first: AnswerDbRow, answerIds: number[], state: State, ask: string, turnSince: string | null): Stmt {
+function putRecordBack(db: Db, first: AnswerDbRow, answerIds: number[], state: State, ask: string, turnSince: string | null, stopHint?: string | null): Stmt {
   const claimedVersion = first.claimed_at_version ?? first.version;
+  const setHint = stopHint === undefined ? [] : [stopHint];
   return db
     .prepare(
-      `UPDATE work SET state = ?, ask = ?, turn_since = ?
+      `UPDATE work SET state = ?, ask = ?, turn_since = ?${stopHint === undefined ? '' : ', stop_hint = ?'}
        WHERE id = ? AND version = ? AND state = 'working' AND ended_at IS NULL
          AND NOT EXISTS (SELECT 1 FROM answer WHERE work_id = ? AND claimed_at_version = ? AND claimed_at IS NOT NULL AND gave_up_at IS NULL
            AND id NOT IN (${placeholders(answerIds.length)}))`,
     )
-    .bind(state, ask, turnSince, first.work_id, claimedVersion, first.work_id, claimedVersion, ...answerIds);
+    .bind(state, ask, turnSince, ...setHint, first.work_id, claimedVersion, first.work_id, claimedVersion, ...answerIds);
 }
 
 /** The columns an answer's claim set, cleared so the answer waits again. */
@@ -443,7 +445,7 @@ export async function giveUp(db: Db, answerIds: number[], hint: string, now: str
 function giveUpStmts(db: Db, first: AnswerDbRow, answerIds: number[], hint: string, ask: string, now: string, stopped = false): Stmt[] {
   const gaveUp = 'EXISTS (SELECT 1 FROM answer WHERE id = ? AND gave_up_at = ?)';
   return [
-    putRecordBack(db, first, answerIds, handBackState(first), ask, now),
+    putRecordBack(db, first, answerIds, handBackState(first), ask, now, stopped ? hint : null),
     db
       .prepare(`UPDATE answer SET gave_up_at = ?, give_up_hint = ? WHERE id IN (${placeholders(answerIds.length)}) AND claimed_at IS NOT NULL AND gave_up_at IS NULL`)
       .bind(now, hint, ...answerIds),
@@ -465,18 +467,14 @@ export async function sessionStopped(db: Db, ref: ItemRef, hint: string, now: st
     .all<{ id: number }>();
   const answerIds = results.map((a) => a.id);
   const first = await claimedFrom(db, answerIds);
-  const keepHint = db
-    .prepare("UPDATE work SET stop_hint = ? WHERE id = ? AND version = ? AND state = 'working' AND ended_at IS NULL")
-    .bind(hint, r.id, r.version);
   if (first && first.state_before !== null) {
-    await db.batch([keepHint, ...giveUpStmts(db, first, answerIds, hint, STOPPED_ASK, now, true)]);
+    await db.batch(giveUpStmts(db, first, answerIds, hint, STOPPED_ASK, now, true));
   } else {
     const handedBack = "EXISTS (SELECT 1 FROM work WHERE id = ? AND state = 'paused' AND ask = ? AND turn_since = ?)";
     await db.batch([
-      keepHint,
       db
-        .prepare("UPDATE work SET state = 'paused', ask = ?, turn_since = ? WHERE id = ? AND version = ? AND state = 'working' AND ended_at IS NULL")
-        .bind(STOPPED_ASK, now, r.id, r.version),
+        .prepare("UPDATE work SET state = 'paused', ask = ?, turn_since = ?, stop_hint = ? WHERE id = ? AND version = ? AND state = 'working' AND ended_at IS NULL")
+        .bind(STOPPED_ASK, now, hint, r.id, r.version),
       logStmt(db, r.id, now, 'service', { stopped: true, hint }, handedBack, [r.id, STOPPED_ASK, now]),
     ]);
   }
@@ -506,7 +504,7 @@ export async function startAgain(db: Db, ref: ItemRef, version: number, now: str
   const handedBack = 'EXISTS (SELECT 1 FROM work WHERE id = ? AND version = ? AND state = ? AND ask = ? AND turn_since = ?)';
   const handedBackParams = [r.id, r.version, handBackTo, START_AGAIN_ASK, now];
   const batch = (await db.batch([
-    putRecordBack(db, first, answerIds, handBackTo, START_AGAIN_ASK, now),
+    putRecordBack(db, first, answerIds, handBackTo, START_AGAIN_ASK, now, null),
     db
       .prepare(
         `UPDATE answer SET ${CLEAR_CLAIM}, released_at = ?
