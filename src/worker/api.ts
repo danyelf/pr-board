@@ -12,7 +12,7 @@ import { BACKLOG_CLAUDE_GET, BACKLOG_CLAUDE_POST, BACKLOG_OWNER_POST, handleBack
 import { endPickup, lastLook, openPickups, pageProposals } from './backlog-store.ts';
 import { GitHubRefused, type editComment, type postComment, type setLabels } from './github.ts';
 import { keepErrors, keepRead, keptRead, startRefresh, type BacklogRead, type GithubRead } from './github-read-store.ts';
-import { addAnswer, answersFor, claim, claimComment, commentDone, commentFailed, commentGaveUp, commentsDue, confirm, endWork, findWork, giveUp, historyFor, historyOfRecord, importWork, openWork, serviceClaims, setStatus, startAgain, unclaim, unclaimedAnswers, unclaimedOlderThan, type CommentDue, type ItemRef } from './store.ts';
+import { addAnswer, answersFor, claim, claimComment, commentDone, commentFailed, commentGaveUp, commentsDue, confirm, endWork, findWork, giveUp, historyFor, historyOfRecord, importWork, openWork, serviceClaims, sessionStopped, setStatus, startAgain, unclaim, unclaimedAnswers, unclaimedOlderThan, type CommentDue, type ItemRef } from './store.ts';
 import { message } from '../shared/helpers.ts';
 
 export type { BoardPage };
@@ -404,7 +404,7 @@ export async function handleApi(req: Request, env: Env, who: Caller, deps: ApiDe
   const OWNER_GET = ['/api/board', '/api/history'];
   const OWNER_POST = ['/api/answer', '/api/start-again', ...BACKLOG_OWNER_POST];
   const CLAUDE_GET = ['/api/work', '/api/service-claims', ...BACKLOG_CLAUDE_GET];
-  const CLAUDE_POST = ['/api/status', '/api/ok', '/api/unclaimed', '/api/claim', '/api/unclaim', '/api/gave-up', '/api/import', ...BACKLOG_CLAUDE_POST];
+  const CLAUDE_POST = ['/api/status', '/api/ok', '/api/unclaimed', '/api/claim', '/api/unclaim', '/api/gave-up', '/api/session-stopped', '/api/import', ...BACKLOG_CLAUDE_POST];
   const BACKLOG = [...BACKLOG_OWNER_POST, ...BACKLOG_CLAUDE_GET, ...BACKLOG_CLAUDE_POST];
   const known = [...OWNER_GET, ...OWNER_POST, ...CLAUDE_GET, ...CLAUDE_POST];
   if (!known.includes(path)) return json({ error: 'Not found' }, 404);
@@ -503,6 +503,9 @@ export async function handleApi(req: Request, env: Env, who: Caller, deps: ApiDe
       case '/api/gave-up': {
         await giveUp(env.DB, ids(b), strOrNull(b, 'hint') ?? '', now);
         return json({});
+      }
+      case '/api/session-stopped': {
+        return json({ handedBack: await sessionStopped(env.DB, refOf(b), str(b, 'hint'), now) });
       }
       case '/api/import': return await importRecord(env, deps, b);
     }

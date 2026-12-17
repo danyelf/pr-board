@@ -7,11 +7,12 @@
 // are in the process list, found by name. So a restart picks up where it left off. It never stops on
 // its own because of errors; it stops on SIGTERM or SIGINT and leaves the sessions it started running.
 import { spawn as spawnChild } from 'node:child_process';
-import { accessSync, appendFileSync, closeSync, constants, mkdirSync, openSync, readFileSync, statSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { accessSync, appendFileSync, closeSync, constants, mkdirSync, openSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { OWNER_NAME } from '../src/shared/config.ts';
-import { CLAUDE_BOT_KEY, GAVE_UP_ASK, LABEL_IN_PROGRESS, PICKUP_GRACE_MS, SERVICE_GRACE_MS, SERVICE_WORKING_ASK, SESSION_LIMIT_MS } from '../src/shared/names.ts';
+import { CLAUDE_BOT_KEY, GAVE_UP_ASK, LABEL_IN_PROGRESS, PICKUP_GRACE_MS, SERVICE_GRACE_MS, SERVICE_WORKING_ASK, SESSION_LIMIT_MS, SESSION_SILENCE_MS, STOPPED_ASK } from '../src/shared/names.ts';
 import { CLOSE, PICK_UP, isAsked, isUnderWay, pickupReason, type Pickup, type Proposal, type Skip } from '../src/shared/backlog.ts';
 import { Refused, itemKey, recordNumber, type Found, type WorkRecord } from '../src/shared/work.ts';
 import { describe } from './answers.ts';
@@ -35,8 +36,10 @@ export interface Config {
   /** The most sessions it has running at once. */
   maxSessions: number;
   pollMs: number;
-  /** How long a session may run before it is stopped. */
+  /** The longest a session may run, however busy, before it is stopped. */
   sessionMs: number;
+  /** How long a session's transcript may go without a new entry before the session is stopped. */
+  silenceMs: number;
   /** Where each session's output goes, one file per session. */
   logDir: string;
   /** The file holding the GitHub token of Claude's own account. */
@@ -61,8 +64,8 @@ export interface Session {
   exited: Promise<number | null>;
 }
 
-/** A session of this service's, as the process list shows it. */
-export interface Running { pid: number; elapsedMs: number }
+/** A session of this service's, as the process list shows it, with the session id it was started with (null for none). */
+export interface Running { pid: number; elapsedMs: number; sessionId: string | null }
 
 export interface ServiceDeps {
   gh: Gh;
@@ -77,7 +80,13 @@ export interface ServiceDeps {
     isDirectory: (path: string) => boolean;
     isExecutable: (path: string) => boolean;
     mkdir: (path: string) => void;
+    /** The names in a directory; none when it can't be read. */
+    list: (path: string) => string[];
+    /** When the file last changed, in ms; null when there is no such file. */
+    modifiedMs: (path: string) => number | null;
   };
+  /** A fresh UUID, for a session's id. */
+  newId: () => string;
   /** Sends a signal to a process (a negative pid is a whole process group). */
   kill: (pid: number, signal: NodeJS.Signals) => void;
   homedir: string;
@@ -93,7 +102,7 @@ export interface ServiceDeps {
   err?: (line: string) => void;
 }
 
-const SETTINGS = ['repos', 'graceMinutes', 'maxSessions', 'sessionMinutes', 'pollSeconds', 'logDir', 'tokenFile', 'claudeTokenFile', 'claude', 'claudeArgs', 'backlogModel'];
+const SETTINGS = ['repos', 'graceMinutes', 'maxSessions', 'sessionMinutes', 'silenceMinutes', 'pollSeconds', 'logDir', 'tokenFile', 'claudeTokenFile', 'claude', 'claudeArgs', 'backlogModel'];
 
 /** Reads the service's config file, filling in the defaults. Throws, naming the file, on anything it can't use. */
 export function loadConfig(text: string, home: string, path: string): Config {
@@ -140,6 +149,7 @@ export function loadConfig(text: string, home: string, path: string): Config {
     maxSessions: num('maxSessions', 4, (n) => Number.isInteger(n) && n >= 1, 'a whole number, 1 or more'),
     pollMs: num('pollSeconds', POLL_MS / 1000, (n) => n >= 1, 'a number of seconds, 1 or more') * 1000,
     sessionMs: num('sessionMinutes', SESSION_LIMIT_MS / MIN, (n) => n > 0, 'a number of minutes, more than 0') * MIN,
+    silenceMs: num('silenceMinutes', SESSION_SILENCE_MS / MIN, (n) => n > 0, 'a number of minutes, more than 0') * MIN,
     logDir: d.logDir === undefined ? join(home, '.pr-board', 'logs') : absolute(d.logDir, 'logDir'),
     tokenFile: d.tokenFile === undefined ? join(home, '.config', 'claude-github', 'token') : absolute(d.tokenFile, 'tokenFile'),
     claudeTokenFile: d.claudeTokenFile == null ? null : absolute(d.claudeTokenFile, 'claudeTokenFile'),
@@ -167,22 +177,42 @@ function elapsedMs(etime: string): number | null {
 /**
  * This service's sessions in `ps -axww -o pid=,etime=,args=`: the processes running `claude` with
  * `--name "<owner/repo#N> answers"` or `"<owner/repo#N> pick-up"` first, by item, and those with
- * `--name "<owner/repo> backlog"`, by that name.
+ * `--name "<owner/repo> backlog"`, by that name. Each with the `--session-id` that follows the name, if any.
  */
 export function runningSessions(psOutput: string, claude: string): Map<string, Running> {
   const found = new Map<string, Running>();
   const start = `${claude} --name `;
+  const id = '(?: --session-id ([0-9a-f-]{36}))? -p(?: |$)';
   for (const line of psOutput.split('\n')) {
     const m = /^\s*(\d+)\s+(\S+)\s+(.*)$/.exec(line);
     if (!m || !m[3]!.startsWith(start)) continue;
     const rest = m[3]!.slice(start.length);
-    const item = /^(\S+#\d+) (?:answers|pick-up) -p(?: |$)/.exec(rest);
-    const backlog = /^([^\s#/]+\/[^\s#/]+) backlog -p(?: |$)/.exec(rest);
+    const item = new RegExp(`^(\\S+#\\d+) (?:answers|pick-up)${id}`).exec(rest);
+    const backlog = new RegExp(`^([^\\s#/]+/[^\\s#/]+) backlog${id}`).exec(rest);
     const key = item ? item[1]! : backlog ? backlogKey(backlog[1]!) : null;
     const elapsed = elapsedMs(m[2]!);
-    if (key && elapsed !== null) found.set(key, { pid: Number(m[1]), elapsedMs: elapsed });
+    if (key && elapsed !== null) found.set(key, { pid: Number(m[1]), elapsedMs: elapsed, sessionId: (item ?? backlog)![2] ?? null });
   }
   return found;
+}
+
+/** The worktree a transcript's session ran in: the `cwd` of its last entry that has one. Null when none does. */
+export function transcriptCwd(text: string): string | null {
+  for (const line of text.trimEnd().split('\n').reverse()) {
+    try {
+      const entry = JSON.parse(line) as { cwd?: unknown };
+      if (typeof entry.cwd === 'string') return entry.cwd;
+    } catch {
+      // A line cut short as the session was stopped.
+    }
+  }
+  return null;
+}
+
+/** A length of time as "N min" or "H h M min". */
+function duration(ms: number): string {
+  const mins = Math.floor(ms / MIN);
+  return mins < 60 ? `${mins} min` : `${Math.floor(mins / 60)} h${mins % 60 ? ` ${mins % 60} min` : ''}`;
 }
 
 /**
@@ -208,6 +238,7 @@ function promptFor(ref: Ref, cwd: string, found: Found): string {
   return [
     `${OWNER_NAME}'s answers from PR Board to ${refString(ref)}. Nobody picked them up, so the PR Board service on the Mac started this fresh session for them in ${cwd}, after claiming them on the board, which set the ask to "${SERVICE_WORKING_ASK}".`,
     ...(freed ? [`A chat session claimed these answers earlier and then went silent, so ${OWNER_NAME} asked to start again. Before starting, look in the worktree for that session's unfinished changes (git status, git log, git stash list) and build on them or set them aside.`] : []),
+    ...(found.record.stopHint ? [`The last session on this item was stopped by the PR Board service: ${found.record.stopHint} Read that transcript and the worktree's uncommitted changes before you start, and carry on from where it got to.`] : []),
     '',
     describe(found.record, found.answers),
     '',
@@ -318,8 +349,10 @@ export async function main(argv: string[], deps: ServiceDeps): Promise<number> {
   let previous: Set<string> | null = null;
   /** Whether the board's list of this service's claims has been read once since it started. */
   let checkedAtStartup = false;
-  /** Sessions it has asked to stop for running too long, by process: when it asked, or 'forced' once it forced them. */
+  /** Sessions it has asked to stop, by process: when it asked, or 'forced' once it forced them. */
   const stopping = new Map<number, number | 'forced'>();
+  /** Sessions it stopped and hasn't yet told the board about, by name: why, and the transcript. */
+  const stops = new Map<string, { why: string; transcript: string | null }>();
   /** In a dry run, the items it has said it would hand back, so that isn't said every minute. */
   const wouldHandBack = new Set<string>();
   let planned = 0;
@@ -344,6 +377,8 @@ export async function main(argv: string[], deps: ServiceDeps): Promise<number> {
       if (runningFor(c.record, live)) continue;
       const ref = refOf(c.record);
       const name = ref ? refString(ref) : `${c.record.repo} (record ${c.record.id})`;
+      // A session it stopped is handed back with why, once the board takes the report.
+      if (stops.has(name)) continue;
       const hint = ref ? logHint(ref) : `The service's own log says why it stopped (grep it for ${c.record.repo}).`;
       if (dryRun) {
         if (!wouldHandBack.has(name)) say(name, `its session is no longer running and no new status was written; would hand the item back to ${OWNER_NAME} with the ask "${GAVE_UP_ASK}".`);
@@ -364,35 +399,121 @@ export async function main(argv: string[], deps: ServiceDeps): Promise<number> {
     return { claims, handedBack };
   }
 
+  const projectsDir = join(deps.homedir, '.claude', 'projects');
+  /** Transcripts found, by session id, so the projects folder is searched once per session. */
+  const transcripts = new Map<string, string>();
+  /** The session's transcript, ~/.claude/projects/<folder>/<session id>.jsonl, or null while there is none. */
+  function transcriptOf(sessionId: string): string | null {
+    const known = transcripts.get(sessionId);
+    if (known) return known;
+    for (const folder of deps.files.list(projectsDir)) {
+      const path = join(projectsDir, folder, `${sessionId}.jsonl`);
+      if (deps.files.modifiedMs(path) !== null) {
+        transcripts.set(sessionId, path);
+        return path;
+      }
+    }
+    return null;
+  }
+  /** The processes it has said it can't find a transcript for, so that is said once. */
+  const noTranscriptSaid = new Set<number>();
+
+  /** Why a session should be stopped now, or null: silent for too long, or at the hard cap. */
+  function stopReason(name: string, s: Running): string | null {
+    if (s.elapsedMs >= config.sessionMs) return `it ran for ${duration(s.elapsedMs)}, the most a session may run`;
+    const transcript = s.sessionId ? transcriptOf(s.sessionId) : null;
+    if (transcript === null) {
+      // A transcript appears within seconds of the start; one still missing by the silence limit isn't coming.
+      if (s.elapsedMs >= config.silenceMs && !noTranscriptSaid.has(s.pid)) {
+        noTranscriptSaid.add(s.pid);
+        const expected = s.sessionId ? `${projectsDir}/*/${s.sessionId}.jsonl` : 'a --session-id among its arguments';
+        warn(name, `⚠️ Expected the transcript of its session (process ${s.pid}) at ${expected}, found none. Only the ${duration(config.sessionMs)} cap applies to it.`);
+      }
+      return null;
+    }
+    const quiet = deps.now() - (deps.files.modifiedMs(transcript) ?? deps.now());
+    return quiet >= config.silenceMs ? `its transcript went ${duration(quiet)} without a new entry, after it had run ${duration(s.elapsedMs)}` : null;
+  }
+
   /**
-   * Stops the sessions that have run too long: asks politely (SIGTERM), and forces it (SIGKILL) if the
-   * session is still there a minute later. The check that follows any ended session then runs.
+   * Stops the sessions that have gone quiet or run as long as they may: asks politely (SIGTERM), and forces it
+   * (SIGKILL) if the session is still there a minute later. Remembers why, for the report once it has gone.
    */
-  function stopLongRunning(live: Map<string, Running>): void {
+  function stopQuietOrLong(live: Map<string, Running>): void {
     // Forget processes that have gone, so a reused process id starts afresh.
     const pids = new Set([...live.values()].map((s) => s.pid));
     for (const pid of stopping.keys()) if (!pids.has(pid)) stopping.delete(pid);
+    for (const pid of noTranscriptSaid) if (!pids.has(pid)) noTranscriptSaid.delete(pid);
     for (const [name, s] of live) {
       const asked = stopping.get(s.pid);
-      if (s.elapsedMs < config.sessionMs || asked === 'forced') continue;
+      if (asked === 'forced') continue;
+      const why = asked === undefined ? stopReason(name, s) : null;
+      if (asked === undefined && why === null) continue;
       if (dryRun) {
-        if (asked === undefined) say(name, `its session (process ${s.pid}) has run for ${Math.floor(s.elapsedMs / MIN)} min; would stop it.`);
+        if (asked === undefined) say(name, `would stop its session (process ${s.pid}): ${why}.`);
         stopping.set(s.pid, deps.now());
         continue;
       }
       if (asked !== undefined && deps.now() - asked < MIN) continue;
       const signal = asked === undefined ? 'SIGTERM' : 'SIGKILL';
       warn(name, asked === undefined
-        ? `its session (process ${s.pid}) has run for ${Math.floor(s.elapsedMs / MIN)} min, past the ${config.sessionMs / MIN} min limit; stopping it.`
+        ? `stopping its session (process ${s.pid}): ${why}.`
         : `its session (process ${s.pid}) is still running a minute after being asked to stop; forcing it to stop.`);
       try {
         deps.kill(-s.pid, signal);
         stopping.set(s.pid, asked === undefined ? deps.now() : 'forced');
+        if (why !== null) stops.set(name, { why, transcript: s.sessionId ? transcriptOf(s.sessionId) : null });
       } catch (e) {
         // Tried again at the next look.
         warn(name, `couldn't stop process group ${s.pid}: ${message(e)}`);
       }
     }
+  }
+
+  /** The line that tells the owner, and the next session, why a session was stopped and where its work is. */
+  async function stopHint(stop: { why: string; transcript: string | null }): Promise<string> {
+    const parts = [`Stopped because ${stop.why}.`];
+    let cwd: string | null = null;
+    if (stop.transcript) {
+      parts.push(`Its transcript: ${stop.transcript}.`);
+      try {
+        cwd = transcriptCwd(deps.files.read(stop.transcript));
+      } catch {
+        // Said below as a worktree it can't name.
+      }
+    }
+    if (cwd) {
+      const changed = await deps.git(['-C', cwd, 'status', '--porcelain']).then((s) => s.split('\n').filter((l) => l.trim() !== '').length, () => null);
+      parts.push(changed === null ? `Its worktree: ${cwd}.` : `Its worktree, ${cwd}, has ${changed === 0 ? 'no uncommitted files' : changed === 1 ? '1 uncommitted file' : `${changed} uncommitted files`}.`);
+    }
+    return parts.join(' ');
+  }
+
+  /**
+   * Tells the board about each session it stopped that has now gone, so a card still marked as working goes back to
+   * the owner with why. A report the board doesn't take is tried again at the next look. Returns the hints of the
+   * sessions reported, by name, for the backlog's hand-backs.
+   */
+  async function reportStops(live: Map<string, Running>): Promise<Map<string, string>> {
+    const hints = new Map<string, string>();
+    for (const [name, stop] of stops) {
+      if (live.has(name)) continue;
+      const hint = await stopHint(stop);
+      const item = /^([^/\s]+)\/([^/\s#]+)#(\d+)$/.exec(name);
+      if (item) {
+        try {
+          const { handedBack } = await boardCall<{ handedBack: boolean }>(deps.board, 'POST', '/api/session-stopped', { ...where({ owner: item[1]!, repo: item[2]!, n: Number(item[3]) }), hint });
+          if (handedBack) warn(name, `handed the item back to ${OWNER_NAME} on the board, with the ask "${STOPPED_ASK}". ${hint}`);
+          else say(name, `its stopped session had already handed the item on, or the item has no record on the board; nothing to hand back. ${hint}`);
+        } catch (e) {
+          warn(name, `${failure(e, 'tell the board the session was stopped')}; will try again at the next look.`);
+          continue;
+        }
+      }
+      hints.set(name, hint);
+      stops.delete(name);
+    }
+    return hints;
   }
 
   /** The PR's branch. Throws if it comes from another repo (a fork) or its name could be read as an option. */
@@ -575,6 +696,8 @@ export async function main(argv: string[], deps: ServiceDeps): Promise<number> {
   }
 
   const backlogArgs = ['--model', config.backlogModel];
+  /** The last line of every session's prompt: when this service stops it, and what to do about that. */
+  const budget = `The PR Board service stops this session if its transcript goes ${duration(config.silenceMs)} without a new entry, or after ${duration(config.sessionMs)} in all, and takes every process it started with it. While a long job runs, check on it at least every 10 minutes. Before ${duration(config.sessionMs)} are up, write a status saying where things stand and how to resume.`;
 
   /**
    * Starts a session that has been claimed on the board. If it can't start, `giveBack` returns the claim, so the
@@ -582,9 +705,10 @@ export async function main(argv: string[], deps: ServiceDeps): Promise<number> {
    */
   async function launch(name: string, sessionLabel: string, prompt: string, cwd: string, env: NodeJS.ProcessEnv, logPath: string, giveBack: () => Promise<unknown>, moreArgs: string[] = []): Promise<boolean> {
     let session: Session;
+    const sessionId = deps.newId();
     try {
-      // The name comes first, so the process list shows it before the long prompt.
-      session = deps.spawn(config.claude, ['--name', sessionLabel, '-p', prompt, ...config.claudeArgs, ...moreArgs], { cwd, env, logPath });
+      // The name and the id come first, so the process list shows them before the long prompt.
+      session = deps.spawn(config.claude, ['--name', sessionLabel, '--session-id', sessionId, '-p', `${prompt}\n${budget}`, ...config.claudeArgs, ...moreArgs], { cwd, env, logPath });
       await session.spawned;
     } catch (e) {
       const why = `Couldn't start a session (${message(e)}).`;
@@ -597,7 +721,7 @@ export async function main(argv: string[], deps: ServiceDeps): Promise<number> {
       return false;
     }
     planned++;
-    say(name, `started a session (process ${session.pid ?? 'unknown'}) in ${cwd}; its output goes to ${logPath}.`);
+    say(name, `started a session (process ${session.pid ?? 'unknown'}) in ${cwd}; its output goes to ${logPath}, its transcript to ${projectsDir}/*/${sessionId}.jsonl.`);
     void session.exited.then((code) => say(name, `the session finished (exit code ${code ?? 'unknown'}).`));
     return true;
   }
@@ -617,14 +741,16 @@ export async function main(argv: string[], deps: ServiceDeps): Promise<number> {
   }
 
   /** Sessions that ended without doing what they were started for go back to the owner. */
-  async function backlogOrphans(proposals: Proposal[], pickups: Pickup[], live: Map<string, Running>): Promise<void> {
+  async function backlogOrphans(proposals: Proposal[], pickups: Pickup[], live: Map<string, Running>, stopped: Map<string, string>): Promise<void> {
+    /** Why this service stopped the session, when it did, to go after the hint where its output is. */
+    const why = (key: string) => (stopped.has(key) ? ` ${stopped.get(key)}` : '');
     for (const p of proposals.filter(isUnderWay)) {
       if (!repoConfig(p.repo)) continue;
       const running = live.has(backlogKey(p.repo));
       if (p.startedAt !== null && p.writtenAt === null && !running) {
-        await backlogFailed(p.repo, '/api/proposal-failed', p.id, `The session that looks through the backlog ended without writing a list. ${backlogLogHint(p.repo)}`);
+        await backlogFailed(p.repo, '/api/proposal-failed', p.id, `The session that looks through the backlog ended without writing a list. ${backlogLogHint(p.repo)}${why(backlogKey(p.repo))}`);
       } else if (p.noteStartedAt !== null && !running) {
-        await backlogFailed(p.repo, '/api/proposal-failed', p.id, `The session for your note ended without saying it was done. ${backlogLogHint(p.repo)}`);
+        await backlogFailed(p.repo, '/api/proposal-failed', p.id, `The session for your note ended without saying it was done. ${backlogLogHint(p.repo)}${why(backlogKey(p.repo))}`);
       } else if (p.carriedAt !== null && p.carryDoneAt === null) {
         // Answers are carried out within one look, so taken answers not done by the next look were cut short.
         await backlogFailed(p.repo, '/api/proposal-failed', p.id, 'The Mac service stopped while carrying out your answers; some may not be done. Check the issues on GitHub.');
@@ -633,7 +759,7 @@ export async function main(argv: string[], deps: ServiceDeps): Promise<number> {
     for (const u of pickups) {
       if (!repoConfig(u.repo) || u.startedAt === null || u.failedAt !== null || u.droppedAt !== null || live.has(itemKey(u.repo, u.issue))) continue;
       const ref = refIn(u.repo, u.issue);
-      await backlogFailed(refString(ref), '/api/pickup-failed', u.id, `The session ended without writing a first status. ${logHint(ref)}`);
+      await backlogFailed(refString(ref), '/api/pickup-failed', u.id, `The session ended without writing a first status. ${logHint(ref)}${why(itemKey(u.repo, u.issue))}`);
     }
   }
 
@@ -733,9 +859,9 @@ export async function main(argv: string[], deps: ServiceDeps): Promise<number> {
    * and then, while sessions are free, starts the sessions for notes, for proposals and for pick-ups, in that order.
    * Answers to work already had their turn at the free sessions.
    */
-  async function serveBacklog(live: Map<string, Running>): Promise<void> {
+  async function serveBacklog(live: Map<string, Running>, stopped: Map<string, string>): Promise<void> {
     const { proposals, pickups } = await boardCall<{ proposals: Proposal[]; pickups: Pickup[] }>(deps.board, 'GET', '/api/backlog-work');
-    await backlogOrphans(proposals, pickups, live);
+    await backlogOrphans(proposals, pickups, live, stopped);
     const served = (repo: string) => repoConfig(repo) !== undefined;
 
     for (const u of pickups.filter((x) => x.droppedAt !== null && served(x.repo))) {
@@ -830,6 +956,8 @@ export async function main(argv: string[], deps: ServiceDeps): Promise<number> {
     }
     if (live) {
       if (previous === null && live.size > 0) out(`Found ${live.size} ${live.size === 1 ? 'session' : 'sessions'} of its own still running: ${[...live.keys()].join(', ')}.`);
+      // Before the claims are looked at, so a stopped session's card goes back with why it stopped.
+      const stopped = await reportStops(live);
       try {
         const { claims, handedBack } = await giveUpOrphans(live);
         if (!checkedAtStartup) {
@@ -843,14 +971,14 @@ export async function main(argv: string[], deps: ServiceDeps): Promise<number> {
         for (const name of previous ?? []) {
           // A backlog session's end is dealt with by the look at the backlog.
           if (name.endsWith(' backlog')) continue;
-          if (!live.has(name) && !claimed.has(name)) say(name, 'the session ended after a new status was written, or the item closed; nothing to do.');
+          if (!live.has(name) && !claimed.has(name) && !stopped.has(name) && !stops.has(name)) say(name, 'the session ended after a new status was written, or the item closed; nothing to do.');
         }
       } catch (e) {
         failed = true;
         err(lookFailure(e, "read the board's list of answers its sessions claimed"));
       }
       previous = new Set(live.keys());
-      stopLongRunning(live);
+      stopQuietOrLong(live);
       try {
         ripe = await serveWaiting(live);
       } catch (e) {
@@ -858,7 +986,7 @@ export async function main(argv: string[], deps: ServiceDeps): Promise<number> {
         err(lookFailure(e, 'ask the board for answers nobody claimed'));
       }
       try {
-        await serveBacklog(live);
+        await serveBacklog(live, stopped);
       } catch (e) {
         failed = true;
         err(lookFailure(e, "read the board's backlog"));
@@ -922,7 +1050,10 @@ if (import.meta.main) {
       isDirectory: (p) => { try { return statSync(p).isDirectory(); } catch { return false; } },
       isExecutable: (p) => { try { accessSync(p, constants.X_OK); return statSync(p).isFile(); } catch { return false; } },
       mkdir: (p) => { mkdirSync(p, { recursive: true }); },
+      list: (p) => { try { return readdirSync(p); } catch { return []; } },
+      modifiedMs: (p) => { try { return statSync(p).mtimeMs; } catch { return null; } },
     },
+    newId: randomUUID,
     kill: (pid, signal) => { process.kill(pid, signal); },
     homedir: homedir(),
     env: process.env,

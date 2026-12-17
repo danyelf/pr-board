@@ -1,9 +1,9 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { GAVE_UP_ASK, SERVICE_WORKING_ASK, START_AGAIN_ASK, WORKING_ASK } from '../src/shared/names.ts';
+import { GAVE_UP_ASK, SERVICE_WORKING_ASK, START_AGAIN_ASK, STOPPED_ASK, WORKING_ASK } from '../src/shared/names.ts';
 import { Refused, type AnswerInput, type AnswerRow, type SetInput } from '../src/shared/work.ts';
 import {
   addAnswer, claim, claimComment, commentDone, commentFailed, commentsDue, confirm, endWork, findWork, giveUp, historyFor, importWork, openWork, serviceClaims,
-  setStatus, startAgain, unclaim, unclaimedAnswers, unclaimedOlderThan, type Db,
+  sessionStopped, setStatus, startAgain, unclaim, unclaimedAnswers, unclaimedOlderThan, type Db,
 } from '../src/worker/store.ts';
 import { sqliteDb } from './sqlite-d1.ts';
 
@@ -41,7 +41,7 @@ describe('setStatus and findWork', () => {
       id: record.id, repo: 'o/r', issue: 3, pr: 5, hasDesign: true, gate: 'design', state: 'paused', reached: 'design',
       ask: 'Which one?', questions: [{ n: 1, text: 'Colour?', choices: ['red', 'green'], defaultChoice: 'red' }], toTest: null,
       backReason: null, approved: {}, rounds: { design: 0, implementation: 0, prep: 0 }, prepSha: null, version: 1,
-      turnSince: T0, writtenAt: T0, confirmedAt: null, startedAt: T0, endedAt: null, endedHow: null,
+      turnSince: T0, writtenAt: T0, confirmedAt: null, startedAt: T0, endedAt: null, endedHow: null, stopHint: null,
     });
   });
 
@@ -454,6 +454,38 @@ describe('claim, unclaim and giveUp', () => {
     const got = await claim(db, PR, 'service', T2);
     await giveUp(db, got.answers.map((a) => a.id), 'hint', T3);
     expect((await claim(db, PR, 'session', T3)).answers).toEqual([]);
+  });
+});
+
+describe('sessionStopped', () => {
+  const HINT = 'Stopped because it ran for 4 h. Its transcript: /t.jsonl.';
+
+  it('hands back a record its session marked as working, paused with the hint, and the next status clears the hint', async () => {
+    await setStatus(db, PR, input({ state: 'working', questions: [] }), T0);
+    expect(await sessionStopped(db, PR, HINT, T1)).toBe(true);
+    const r = await findWork(db, PR);
+    expect(r).toMatchObject({ state: 'paused', ask: STOPPED_ASK, stopHint: HINT, turnSince: T1, version: 1 });
+    expect((await logs(db, r!.id)).at(-1)).toEqual({ actor: 'service', change: JSON.stringify({ stopped: true, hint: HINT }) });
+    const { record } = await setStatus(db, PR, input(), T2);
+    expect(record.stopHint).toBeNull();
+  });
+
+  it('gives up the service’s live claim, handing the record back as before the claim, with the stop ask and hint', async () => {
+    await setStatus(db, PR, input({ state: 'handed-off', questions: [] }), T0);
+    await addAnswer(db, PR, answer({ choices: {}, approval: 'approve, build it' }), T1);
+    const got = await claim(db, PR, 'service', T1);
+    expect(await sessionStopped(db, PR, HINT, T2)).toBe(true);
+    expect(await findWork(db, PR)).toMatchObject({ state: 'handed-off', ask: STOPPED_ASK, stopHint: HINT });
+    const { answers } = await openWork(db);
+    expect(answers.find((a) => a.id === got.answers[0]!.id)).toMatchObject({ gaveUpAt: T2, giveUpHint: HINT });
+    expect(await serviceClaims(db)).toEqual([]);
+  });
+
+  it('leaves alone a record the session had handed on, or one not on the board', async () => {
+    await setStatus(db, PR, input(), T0);
+    expect(await sessionStopped(db, PR, HINT, T1)).toBe(false);
+    expect(await findWork(db, PR)).toMatchObject({ state: 'paused', ask: 'Which one?', stopHint: null });
+    expect(await sessionStopped(db, { repo: 'o/r', n: 99 }, HINT, T1)).toBe(false);
   });
 });
 

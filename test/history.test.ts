@@ -8,7 +8,7 @@ const t = (m: number) => `2026-11-20T10:${String(m).padStart(2, '0')}:00.000Z`;
 const record: WorkRecord = {
   id: 1, repo: 'o/r', issue: null, pr: 5, hasDesign: true, gate: 'design', state: 'paused', reached: 'design',
   ask: '', questions: [], toTest: null, backReason: null, approved: {}, rounds: { design: 0, implementation: 0, prep: 0 },
-  prepSha: null, version: 1, turnSince: t(0), writtenAt: t(0), confirmedAt: null, startedAt: t(0), endedAt: null, endedHow: null,
+  prepSha: null, version: 1, turnSince: t(0), writtenAt: t(0), confirmedAt: null, startedAt: t(0), endedAt: null, endedHow: null, stopHint: null,
 };
 
 function answer(over: Partial<AnswerRow>): AnswerRow {

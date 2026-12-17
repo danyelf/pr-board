@@ -2,8 +2,8 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { describe as describeAnswers } from '../cli/answers.ts';
 import type { Gh } from '../cli/gh.ts';
-import { loadConfig, main, runningSessions, type ServiceDeps, type SpawnOptions } from '../cli/mac-service.ts';
-import { GAVE_UP_ASK, SERVICE_WORKING_ASK, WORKING_ASK } from '../src/shared/names.ts';
+import { loadConfig, main, runningSessions, transcriptCwd, type ServiceDeps, type SpawnOptions } from '../cli/mac-service.ts';
+import { GAVE_UP_ASK, SERVICE_WORKING_ASK, STOPPED_ASK, WORKING_ASK } from '../src/shared/names.ts';
 import type { AnswerRow, State, WorkRecord } from '../src/shared/work.ts';
 import type { Pickup, Proposal, Skip } from '../src/shared/backlog.ts';
 
@@ -15,6 +15,9 @@ const CLAUDE = `${HOME}/.local/bin/claude`;
 const POLL = 60_000;
 const MIN = 60_000;
 const START = Date.parse('2026-11-08T10:30:00.000Z');
+const PROJECTS = `${HOME}/.claude/projects`;
+/** The id the service gives the nth session it starts in a test. */
+const sessionId = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 
 interface Item { branch: string; headRepo: string }
 interface Started { pid: number; cmd: string; args: string[]; opts: SpawnOptions; startedAt: number; alive: boolean; finish: (code: number) => void }
@@ -170,6 +173,16 @@ class Board {
       }
       return answer({});
     }
+    if (method === 'POST' && url.pathname === '/api/session-stopped') {
+      const r = this.find(body!.repo as string, body!.number as number);
+      if (!r || r.state !== 'working') return answer({ handedBack: false });
+      r.stopHint = body!.hint as string;
+      const claimed = this.answers.filter((a) => a.workId === r.id && a.claimedBy === 'service' && this.isLive(a, r));
+      for (const a of claimed) { a.gaveUpAt = new Date(this.clock()).toISOString(); a.giveUpHint = body!.hint as string; }
+      r.state = 'paused';
+      r.ask = STOPPED_ASK;
+      return answer({ handedBack: true });
+    }
     if (method === 'GET' && url.pathname === '/api/service-claims') return reply(200, this.claimsByService());
     if (method === 'GET' && url.pathname === '/api/backlog-work') {
       const pickups = this.pickups.filter((u) => u.doneAt === null);
@@ -258,6 +271,18 @@ class World {
   /** Sessions started by an earlier run of the service, still in the process list. */
   earlier: { pid: number; name: string; startedAt: number }[] = [];
   signals: string[] = [];
+  /** What `git status --porcelain` lists in any worktree. */
+  uncommitted: string[] = [];
+  /** Session transcripts, by path: when each last changed. */
+  transcripts = new Map<string, number>();
+
+  /** The nth session started writes a line to its transcript now, in the worktree's folder under ~/.claude/projects. */
+  writeTranscript(n: number, cwd: string): string {
+    const path = `${PROJECTS}/${cwd.replace(/[/.]/g, '-')}/${sessionId(n)}.jsonl`;
+    this.transcripts.set(path, this.now);
+    this.files.set(path, `${JSON.stringify({ type: 'user', cwd })}\n${JSON.stringify({ type: 'assistant', cwd })}\n{"type": "assist`);
+    return path;
+  }
 
   config(over: Record<string, unknown> = {}) {
     this.files.set(CONFIG_PATH, JSON.stringify({ repos: [{ repo: 'acme/x', clone: '~/code/x' }, { repo: 'acme/y', clone: '~/code/y' }], ...over }));
@@ -278,7 +303,7 @@ class World {
       hasDesign: true, gate: 'implementation', state: 'paused', reached: 'implementation', ask: 'look',
       questions: [{ n: 1, text: 'Colour?', choices: ['leave', 'change'], defaultChoice: 'leave' }], toTest: null, backReason: null,
       approved: { design: '2026-11-01T00:00:00Z' }, rounds: { design: 1, implementation: 0, prep: 0 }, prepSha: null, version: 3,
-      turnSince: '2026-11-08T10:00:00Z', writtenAt: '2026-11-08T10:00:00Z', confirmedAt: null, startedAt: '2026-11-01T00:00:00Z', endedAt: null, endedHow: null,
+      turnSince: '2026-11-08T10:00:00Z', writtenAt: '2026-11-08T10:00:00Z', confirmedAt: null, startedAt: '2026-11-01T00:00:00Z', endedAt: null, endedHow: null, stopHint: null,
     };
     this.board.records.push(record);
     return record;
@@ -343,6 +368,7 @@ class World {
         .map(([b, p]) => `worktree ${p}\nHEAD 0123abcd\nbranch refs/heads/${b}\n${this.prunable.has(p) ? 'prunable gitdir file points to non-existent location\n' : ''}`).join('\n');
     }
     if (rest[0] === 'fetch') return '';
+    if (cmd === 'status --porcelain') return this.uncommitted.map((f) => ` M ${f}\n`).join('');
     if (rest[0] === 'checkout' && rest[1] === '--detach') return '';
     if (rest[0] === 'rev-parse') {
       if (this.localBranches.has(rest[rest.length - 1]!.replace('refs/heads/', ''))) return 'abc\n';
@@ -388,7 +414,10 @@ async function run(world: World, argv: string[], onSleep: (count: number, ms: nu
       isDirectory: (p) => world.dirs.has(p),
       isExecutable: (p) => world.executables.has(p),
       mkdir: (p) => { world.dirs.add(p); },
+      list: (p) => [...new Set([...world.transcripts.keys()].filter((t) => t.startsWith(`${p}/`)).map((t) => t.slice(p.length + 1).split('/')[0]!))],
+      modifiedMs: (p) => world.transcripts.get(p) ?? null,
     },
+    newId: () => sessionId(world.started.length + 1),
     kill: (pid, signal) => {
       world.signals.push(`${signal} ${pid}`);
       if (signal === 'SIGTERM' && world.ignoreTerm) return;
@@ -429,7 +458,7 @@ describe('loadConfig', () => {
     const c = loadConfig(JSON.stringify({ repos: [{ repo: 'acme/x', clone: '~/code/x' }] }), HOME, CONFIG_PATH);
     expect(c).toEqual({
       repos: [{ owner: 'acme', repo: 'x', clone: `${HOME}/code/x` }],
-      graceMs: 5 * MIN, maxSessions: 4, sessionMs: 60 * MIN, pollMs: POLL,
+      graceMs: 5 * MIN, maxSessions: 4, sessionMs: 4 * 60 * MIN, silenceMs: 30 * MIN, pollMs: POLL,
       logDir: `${HOME}/.pr-board/logs`, tokenFile: TOKEN_PATH, claudeTokenFile: null, claude: CLAUDE, claudeArgs: [], backlogModel: 'sonnet',
     });
   });
@@ -444,10 +473,10 @@ describe('loadConfig', () => {
 
   it('takes every setting from the file', () => {
     const c = loadConfig(JSON.stringify({
-      repos: [{ repo: 'acme/x', clone: '/src/x' }], graceMinutes: 3, maxSessions: 1, sessionMinutes: 20, pollSeconds: 30,
+      repos: [{ repo: 'acme/x', clone: '/src/x' }], graceMinutes: 3, maxSessions: 1, sessionMinutes: 20, silenceMinutes: 7, pollSeconds: 30,
       logDir: '/var/log/b', tokenFile: '/etc/t', claudeTokenFile: '~/c', claude: '/opt/claude', claudeArgs: ['--permission-mode', 'acceptEdits'], backlogModel: 'haiku',
     }), HOME, CONFIG_PATH);
-    expect(c).toMatchObject({ graceMs: 3 * MIN, maxSessions: 1, sessionMs: 20 * MIN, pollMs: 30_000, logDir: '/var/log/b', tokenFile: '/etc/t', claudeTokenFile: `${HOME}/c`, claude: '/opt/claude', claudeArgs: ['--permission-mode', 'acceptEdits'], backlogModel: 'haiku' });
+    expect(c).toMatchObject({ graceMs: 3 * MIN, maxSessions: 1, sessionMs: 20 * MIN, silenceMs: 7 * MIN, pollMs: 30_000, logDir: '/var/log/b', tokenFile: '/etc/t', claudeTokenFile: `${HOME}/c`, claude: '/opt/claude', claudeArgs: ['--permission-mode', 'acceptEdits'], backlogModel: 'haiku' });
   });
 
   it.each([
@@ -472,22 +501,32 @@ describe('loadConfig', () => {
 });
 
 describe('runningSessions', () => {
-  it('finds the service’s sessions by their name, with how long each has run, and nothing else', () => {
+  it('finds the service’s sessions by their name, with how long each has run and its session id, and nothing else', () => {
     const ps = [
       '    1 10-01:02:03 /sbin/launchd',
-      `  101 05:07 ${CLAUDE} --name acme/x#5 answers -p Sam's answers`,
+      `  101 05:07 ${CLAUDE} --name acme/x#5 answers --session-id ${sessionId(5)} -p Sam's answers`,
       'to acme/x#5, on a line of its own in the prompt',
       ` 2202 01:00:00 ${CLAUDE} --name acme/y#7 answers -p x --permission-mode auto`,
       ` 3303 2-03:04:05 ${CLAUDE} --name acme/z#9 answers -p y`,
       `  404 00:10 ${CLAUDE} --resume abc`,
       `  505 00:10 /opt/other --name acme/x#6 answers -p z`,
       `  606 00:10 ${CLAUDE} --name my notes -p z`,
+      `  707 00:10 ${CLAUDE} --name acme/x backlog --session-id ${sessionId(7)} -p z`,
     ].join('\n');
     expect([...runningSessions(ps, CLAUDE)]).toEqual([
-      ['acme/x#5', { pid: 101, elapsedMs: (5 * 60 + 7) * 1000 }],
-      ['acme/y#7', { pid: 2202, elapsedMs: 3600 * 1000 }],
-      ['acme/z#9', { pid: 3303, elapsedMs: ((2 * 24 + 3) * 3600 + 4 * 60 + 5) * 1000 }],
+      ['acme/x#5', { pid: 101, elapsedMs: (5 * 60 + 7) * 1000, sessionId: sessionId(5) }],
+      ['acme/y#7', { pid: 2202, elapsedMs: 3600 * 1000, sessionId: null }],
+      ['acme/z#9', { pid: 3303, elapsedMs: ((2 * 24 + 3) * 3600 + 4 * 60 + 5) * 1000, sessionId: null }],
+      ['acme/x backlog', { pid: 707, elapsedMs: 10_000, sessionId: sessionId(7) }],
     ]);
+  });
+});
+
+describe('transcriptCwd', () => {
+  it('reads the worktree from the last entry that names one, past a line cut short', () => {
+    const text = ['{"type":"user","cwd":"/a"}', '{"type":"summary"}', '{"type":"assistant","cwd":"/b"}', '{"type":"assist'].join('\n');
+    expect(transcriptCwd(text)).toBe('/b');
+    expect(transcriptCwd('{"type":"summary"}\n')).toBeNull();
   });
 });
 
@@ -509,13 +548,13 @@ describe('mac-service', () => {
     expect(w.started).toHaveLength(1);
     const s = w.started[0]!;
     expect(s.cmd).toBe(CLAUDE);
-    expect(s.args.slice(0, 3)).toEqual(['--name', 'acme/x#5 answers', '-p']);
-    expect(s.args.slice(4)).toEqual(['--permission-mode', 'acceptEdits']);
+    expect(s.args.slice(0, 5)).toEqual(['--name', 'acme/x#5 answers', '--session-id', sessionId(1), '-p']);
+    expect(s.args.slice(6)).toEqual(['--permission-mode', 'acceptEdits']);
     expect(s.opts.cwd).toBe(`${HOME}/code/x/.claude/worktrees/feature-a`);
     expect(s.opts.env.GH_TOKEN).toBe('tok-123');
     expect(s.opts.env.PATH).toBe('/usr/bin');
     expect(s.opts.logPath).toMatch(new RegExp(`^${HOME}/\\.pr-board/logs/acme-x-5-.*\\.log$`));
-    const prompt = s.args[3]!;
+    const prompt = s.args[5]!;
     expect(prompt).toContain("Sam's answers from PR Board to acme/x#5");
     expect(prompt).toContain(`in ${HOME}/code/x/.claude/worktrees/feature-a`);
     expect(prompt).toContain(SERVICE_WORKING_ASK);
@@ -526,6 +565,8 @@ describe('mac-service', () => {
     expect(prompt).toContain('--state paused, handed-off or parked, never working');
     expect(prompt).not.toContain('👀');
     expect(prompt).not.toContain('went silent');
+    expect(prompt).not.toContain('was stopped');
+    expect(prompt.split('\n').at(-1)).toBe('The PR Board service stops this session if its transcript goes 30 min without a new entry, or after 4 h in all, and takes every process it started with it. While a long job runs, check on it at least every 10 minutes. Before 4 h are up, write a status saying where things stand and how to resume.');
     expect(r.out).toContain('acme/x#5: started a session (process 4001)');
     // GitHub is only read: the branch, never a reaction or a status.
     expect(w.ghCalls.some((c) => c.line.includes(' -X '))).toBe(false);
@@ -541,7 +582,7 @@ describe('mac-service', () => {
     const id = w.answer('acme/x#5', 90);
     w.board.answer(id).releasedAt = new Date(Date.parse(w.board.answer(id).at) + 80 * MIN).toISOString();
     await run(w, ['--once']);
-    const prompt = w.started[0]!.args[3]!;
+    const prompt = w.started[0]!.args[5]!;
     expect(prompt).toContain('A chat session claimed these answers earlier and then went silent, so Sam asked to start again.');
     expect(prompt).toContain("look in the worktree for that session's unfinished changes");
   });
@@ -554,7 +595,7 @@ describe('mac-service', () => {
     const id = w.answer('acme/x#5', 90, {}, 'Rebase onto main');
     w.board.answer(id).rebase = true;
     await run(w, ['--once']);
-    const prompt = w.started[0]!.args[3]!;
+    const prompt = w.started[0]!.args[5]!;
     expect(prompt).toContain('Rebase request:');
     expect(prompt).toContain('Sam pressed "Rebase on the Mac"');
     expect(prompt).toContain('git push --force-with-lease');
@@ -620,7 +661,7 @@ describe('mac-service', () => {
     expect(w.gitCalls).toContain(`-C ${HOME}/code/y fetch -- origin main`);
     expect(w.gitCalls).toContain(`-C ${HOME}/code/y worktree add --no-track -b issue-7 -- ${path} origin/main`);
     expect(w.started[0]!.opts.cwd).toBe(path);
-    expect(w.started[0]!.args[3]).toContain(`in ${path}`);
+    expect(w.started[0]!.args[5]).toContain(`in ${path}`);
     expect(w.claims().map((s) => s.body)).toEqual([{ repo: 'acme/y', number: 7, by: 'service' }]);
     expect(w.board.of('acme/y#7')).toMatchObject({ state: 'working', ask: SERVICE_WORKING_ASK });
   });
@@ -880,8 +921,8 @@ describe('mac-service', () => {
     const b = w.answer('acme/x#5', 7, {}, 'one more thing');
     await run(w, ['--once']);
     expect(w.started).toHaveLength(1);
-    expect(w.started[0]!.args[3]).toContain('1. Colour? → change');
-    expect(w.started[0]!.args[3]).toContain('Note: one more thing');
+    expect(w.started[0]!.args[5]).toContain('1. Colour? → change');
+    expect(w.started[0]!.args[5]).toContain('Note: one more thing');
     expect(w.board.answer(a).claimedBy).toBe('service');
     expect(w.board.answer(b).claimedBy).toBe('service');
   });
@@ -1099,14 +1140,114 @@ describe('mac-service', () => {
       expect(w.board.posts('/api/gave-up')).toHaveLength(0);
     });
 
-    it('stops the whole process group of a session that runs past the time limit, then gives up', async () => {
+    const WT = `${X}/.claude/worktrees/feature-a`;
+
+    it('stops the whole process group of a session at the hard cap, however busy, and hands the card back saying so', async () => {
       const w = setup({ sessionMinutes: 5 });
       const id = w.answer('acme/x#5', 6);
-      const r = await run(w, [], (n, _, stop) => { if (n === 8) stop(); });
+      const r = await run(w, [], (n, _, stop) => {
+        w.writeTranscript(1, WT);
+        if (n === 8) stop();
+      });
       expect(w.signals).toEqual(['SIGTERM -4001']);
-      expect(r.err).toContain('acme/x#5: its session (process 4001) has run for 5 min, past the 5 min limit; stopping it.');
+      expect(r.err).toContain('acme/x#5: stopping its session (process 4001): it ran for 5 min, the most a session may run.');
+      expect(w.board.posts('/api/gave-up')).toHaveLength(0);
+      const hint = w.board.posts('/api/session-stopped')[0]!.body!.hint as string;
+      expect(hint).toContain('Stopped because it ran for 5 min, the most a session may run.');
+      expect(w.board.answer(id)).toMatchObject({ giveUpHint: hint });
       expect(w.board.answer(id).gaveUpAt).not.toBeNull();
-      expect(w.board.of('acme/x#5')).toMatchObject({ ask: GAVE_UP_ASK });
+      expect(w.board.of('acme/x#5')).toMatchObject({ state: 'paused', ask: STOPPED_ASK, stopHint: hint });
+      expect(r.err).toContain(`acme/x#5: handed the item back to Sam on the board, with the ask "${STOPPED_ASK}".`);
+    });
+
+    it('stops a session whose transcript has gone 30 minutes without a new entry, and names the transcript and the uncommitted files', async () => {
+      const w = setup();
+      w.uncommitted = ['a.ts', 'b.ts'];
+      w.answer('acme/x#5', 6);
+      let transcript = '';
+      const r = await run(w, [], (n, _, stop) => {
+        if (n === 1) transcript = w.writeTranscript(1, WT);
+        if (n === 2) w.now += 29 * MIN;
+        if (n === 5) stop();
+      });
+      expect(w.signals).toEqual(['SIGTERM -4001']);
+      expect(r.err).toContain('acme/x#5: stopping its session (process 4001): its transcript went 30 min without a new entry, after it had run 31 min.');
+      expect(w.board.posts('/api/session-stopped')).toHaveLength(1);
+      expect(w.board.posts('/api/session-stopped')[0]!.body).toEqual({
+        repo: 'acme/x', number: 5,
+        hint: `Stopped because its transcript went 30 min without a new entry, after it had run 31 min. Its transcript: ${transcript}. Its worktree, ${WT}, has 2 uncommitted files.`,
+      });
+      expect(w.board.of('acme/x#5')).toMatchObject({ state: 'paused', ask: STOPPED_ASK });
+      expect(r.out).not.toContain('nothing to do');
+    });
+
+    it('leaves alone a session that writes to its transcript at least every half hour, until the hard cap', async () => {
+      const w = setup();
+      w.answer('acme/x#5', 6);
+      const r = await run(w, [], (n) => {
+        // A line, then 29 minutes of quiet before the next look.
+        w.writeTranscript(1, WT);
+        if (w.started[0]?.alive) w.now += 28 * MIN;
+      });
+      expect(w.signals).toEqual(['SIGTERM -4001']);
+      expect(r.err).toMatch(/acme\/x#5: stopping its session \(process 4001\): it ran for 4 h \d+ min, the most a session may run\./);
+      expect(r.err).not.toContain('without a new entry');
+    });
+
+    it('applies only the hard cap to a session whose transcript it can’t find, and says so once', async () => {
+      const w = setup({ sessionMinutes: 60 });
+      w.answer('acme/x#5', 6);
+      const r = await run(w, [], (n, _, stop) => {
+        if (n === 2 || n === 4) w.now += 29 * MIN;
+        if (n === 8) stop();
+      });
+      const said = r.err.split('\n').filter((l) => l.includes('⚠️ Expected the transcript'));
+      expect(said).toEqual([`acme/x#5: ⚠️ Expected the transcript of its session (process 4001) at ${PROJECTS}/*/${sessionId(1)}.jsonl, found none. Only the 1 h cap applies to it.`]);
+      expect(w.signals).toEqual(['SIGTERM -4001']);
+      expect(r.err).toContain('it ran for 1 h 2 min, the most a session may run');
+    });
+
+    it('hands back a card its session had marked as working with a status of its own', async () => {
+      const w = setup({ sessionMinutes: 5 });
+      w.answer('acme/x#5', 6);
+      await run(w, [], (n, _, stop) => {
+        if (n === 1) { const rec = w.board.of('acme/x#5'); rec.version++; rec.state = 'working'; rec.ask = 'waiting on the data job'; }
+        if (n === 8) stop();
+      });
+      expect(w.board.posts('/api/gave-up')).toHaveLength(0);
+      expect(w.board.of('acme/x#5')).toMatchObject({ state: 'paused', ask: STOPPED_ASK });
+      expect(w.board.of('acme/x#5').stopHint).toContain('it ran for 5 min');
+    });
+
+    it('leaves alone a card the stopped session had already handed on', async () => {
+      const w = setup({ sessionMinutes: 5 });
+      w.answer('acme/x#5', 6);
+      const r = await run(w, [], (n, _, stop) => {
+        if (n === 1) w.board.newStatus('acme/x#5');
+        if (n === 8) stop();
+      });
+      expect(w.signals).toEqual(['SIGTERM -4001']);
+      expect(w.board.of('acme/x#5')).toMatchObject({ state: 'handed-off', ask: 'next look', stopHint: null });
+      expect(r.out).toContain('acme/x#5: its stopped session had already handed the item on');
+    });
+
+    it('tries the stop report again at the next look when the board fails, and gives nothing up meanwhile', async () => {
+      const w = setup({ sessionMinutes: 5 });
+      w.board.fail.set('/api/session-stopped', 1);
+      w.answer('acme/x#5', 6);
+      const r = await run(w, [], (n, _, stop) => { if (n === 9) stop(); });
+      expect(r.err).toMatch(/acme\/x#5: .*⚠️ The board answered 502.*tell the board the session was stopped/);
+      expect(w.board.posts('/api/session-stopped')).toHaveLength(2);
+      expect(w.board.posts('/api/gave-up')).toHaveLength(0);
+      expect(w.board.of('acme/x#5')).toMatchObject({ ask: STOPPED_ASK });
+    });
+
+    it('tells the next session about the stopped one and its transcript', async () => {
+      const w = setup();
+      w.board.of('acme/x#5').stopHint = 'Stopped because it ran for 4 h, the most a session may run. Its transcript: /t.jsonl.';
+      w.answer('acme/x#5', 6);
+      await run(w, ['--once']);
+      expect(w.started[0]!.args[5]).toContain('The last session on this item was stopped by the PR Board service: Stopped because it ran for 4 h, the most a session may run. Its transcript: /t.jsonl. Read that transcript');
     });
 
     it('forces a session to stop when it is still there a minute after being asked', async () => {
@@ -1211,10 +1352,10 @@ describe('mac-service and the backlog', () => {
     expect(w.gitCalls).toContain(`-C ${HOME}/code/x worktree add --detach -- ${BACKLOG_DIR} origin/main`);
     expect(w.board.proposals[0]!.startedAt).not.toBeNull();
     const s = w.started[0]!;
-    expect(s.args.slice(0, 3)).toEqual(['--name', 'acme/x backlog', '-p']);
-    expect(s.args.slice(4)).toEqual(['--model', 'sonnet']);
+    expect(s.args.slice(0, 5)).toEqual(['--name', 'acme/x backlog', '--session-id', sessionId(1), '-p']);
+    expect(s.args.slice(6)).toEqual(['--model', 'sonnet']);
     expect(s.opts.cwd).toBe(BACKLOG_DIR);
-    const prompt = s.args[3]!;
+    const prompt = s.args[5]!;
     expect(prompt).toContain('Sam pressed "Find some more" for acme/x');
     expect(prompt).toContain('#9: it is already picked up and waiting for a session');
     expect(prompt).toContain('pr-status.ts propose acme/x --item "#25 | pick up | why this one"');
@@ -1237,8 +1378,8 @@ describe('mac-service and the backlog', () => {
     const s = w.started.find((x) => x.args[1] === 'acme/x#25 pick-up')!;
     expect(s.args).not.toContain('--model');
     expect(s.opts.cwd).toBe(`${HOME}/code/x/.claude/worktrees/issue-25`);
-    expect(s.args[3]).toContain('Sam picked up acme/x#25 from the backlog on PR Board, from a proposal that said: small');
-    expect(s.args[3]).toContain('--gate design --state working');
+    expect(s.args[5]).toContain('Sam picked up acme/x#25 from the backlog on PR Board, from a proposal that said: small');
+    expect(s.args[5]).toContain('--gate design --state working');
     expect(w.ghCalls.every((c) => c.token === 'tok-123')).toBe(true);
   });
 
@@ -1260,14 +1401,14 @@ describe('mac-service and the backlog', () => {
     expect(w.board.proposals[0]).toMatchObject({ doneAt: null, noteStartedAt: expect.any(String) });
     const s = w.started.find((x) => x.args[1] === 'acme/x backlog')!;
     // The later --model is the one claude uses.
-    expect(s.args.slice(4)).toEqual(['--permission-mode', 'auto', '--model', 'opus', '--model', 'haiku']);
+    expect(s.args.slice(6)).toEqual(['--permission-mode', 'auto', '--model', 'opus', '--model', 'haiku']);
     expect(s.opts.cwd).toBe(BACKLOG_DIR);
-    expect(s.args[3]).toContain('The note: also #19, and not #24 yet');
-    expect(s.args[3]).toContain('#25 Stop hook → pick up');
-    expect(s.args[3]).toContain('pr-status.ts pick-up acme/x#<N>');
-    expect(s.args[3]).toContain('pr-status.ts proposal-done acme/x');
+    expect(s.args[5]).toContain('The note: also #19, and not #24 yet');
+    expect(s.args[5]).toContain('#25 Stop hook → pick up');
+    expect(s.args[5]).toContain('pr-status.ts pick-up acme/x#<N>');
+    expect(s.args[5]).toContain('pr-status.ts proposal-done acme/x');
     // The close command keeps real line breaks, which a shell's double quotes pass on as they are.
-    expect(s.args[3]).toContain('--comment "<the reason>\n\nClosed from a backlog proposal on PR Board."');
+    expect(s.args[5]).toContain('--comment "<the reason>\n\nClosed from a backlog proposal on PR Board."');
   });
 
   it('with a note, waits for a free session once the choices are carried out', async () => {

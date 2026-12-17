@@ -20,7 +20,7 @@ Each session writes a transcript, `~/.claude/projects/<folder named after the wo
 | #749 (`1e5a7ed1…`) | 01:21 to 02:21 UTC | 275 | 9 m 55 s, 9 m 51 s, 6 m 24 s |
 | #752 (`7e5489f2…`) | 01:48 to 02:49 UTC | 356 | 9 m 55 s, 9 m 55 s, 9 m 1 s |
 
-The ten-minute ceiling is the Bash tool's own timeout: a session waiting on a job runs `sleep`/checks of up to ten minutes and writes an entry each time it comes back. A session that is still working is never silent for much more than ten minutes; one that goes twenty minutes without a line is stuck or waiting on something that will not come.
+The ten-minute ceiling is the Bash tool's own timeout: a session waiting on a job runs `sleep`/checks of up to ten minutes and writes an entry each time it comes back. A session that is still working is never silent for much more than ten minutes; one that goes half an hour without a line is stuck or waiting on something that will not come.
 
 The #752 worktree's transcript folder also holds about 50 other transcripts, written by `claude -p` runs that the session's own data job started. So "the newest transcript in the folder" is not a safe way to find the session's transcript; the service has to know its session id.
 
@@ -47,7 +47,7 @@ Anti-goal: a card that says working while no session is working on it.
 
 - The service makes a fresh UUID for each session it starts (answers, pick-up, backlog reading, note) and passes `--session-id <uuid>` right after `--name <label>`, so the process list shows it before the long prompt. `runningSessions` reads it back from `ps`, so nothing has to be remembered across a restart.
 - At each look, a session is stopped (SIGTERM, then SIGKILL a minute later, as now) when either:
-  - its transcript has not changed for **20 minutes** (`silenceMinutes` in `service.json`, default from a new `SESSION_SILENCE_MS`), or
+  - its transcript has not changed for **30 minutes** (`silenceMinutes` in `service.json`, default from a new `SESSION_SILENCE_MS`), or
   - it has run for **4 hours** (`sessionMinutes`, which keeps its name and now means the hard cap; `SESSION_LIMIT_MS` becomes 4 h).
 - Silence counts from the transcript's modified time, or from the session's start while no transcript exists yet.
 - When the transcript can't be found (no `--session-id` in its arguments, as for a session an older service started, or `claude` stopped writing transcripts where expected), only the hard cap applies, and the service logs once per session: "⚠️ Expected the transcript of <item>'s session at ~/.claude/projects/*/<uuid>.jsonl, found none. Only the 4 h cap applies to it."
@@ -78,7 +78,7 @@ Not `claude --resume`: a fresh session with a fresh prompt is how every other se
 
 Each prompt the service writes (`promptFor`, `pickupPrompt`, and the two backlog prompts) gets one line:
 
-"The PR Board service stops this session if its transcript goes 20 minutes without a new entry, or after 4 hours in all, and takes every process it started with it. While a long job runs, check on it at least every 10 minutes. Before 4 hours are up, write a status saying where things stand and how to resume."
+"The PR Board service stops this session if its transcript goes 30 min without a new entry, or after 4 h in all, and takes every process it started with it. While a long job runs, check on it at least every 10 minutes. Before 4 h are up, write a status saying where things stand and how to resume."
 
 The numbers come from the config, not written in twice.
 
@@ -96,9 +96,9 @@ The board marks a `working` card "working, nothing since" after `WORKING_GOES_SI
 - The wording of the log lines, inside the project's style.
 - Tests: `runningSessions` reading the session id; the stop rule at the silence limit, at the cap, and with no transcript; the stop report for a working record, for a live claim and for a record already handed on; the prompt lines.
 
-## Choices made without Danyel (questions on the board)
+## Choices Danyel made on the board
 
-1. Silence limit 20 min and hard cap 4 h, the issue's numbers; the measured longest silence was 10 min.
+1. Silence limit **30 min** (rather than the issue's 20) and hard cap 4 h; the measured longest silence was 10 min.
 2. The next session is told to read the old transcript rather than resuming it.
 3. Sessions are told to check on long jobs, not to detach them: macOS has no `setsid`, and a detached job would outlive the stop the service just reported.
 4. No `stream-json` logs, since the transcript already records the same.

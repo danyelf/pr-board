@@ -64,7 +64,7 @@ export interface CardView {
   noteLabel: string;
   answerState: AnswerState | null;
   lastAnswer: { at: string; note: string; choices: Record<string, string>; approval: string | null } | null;
-  /** When a session gave up on the answer, where its output is. */
+  /** When a session gave up on the answer, or the Mac service stopped it, why and where its output is. */
   gaveUpHint: string | null;
   /**
    * When a session claimed the answers and may be stuck: when it claimed them and its last sign of life. The card then
@@ -107,6 +107,7 @@ const BACK_WITH_OWNER: ReadonlySet<AnswerState> = new Set(['not-picked-up', 'sta
 const APPROVE_TAG: Record<'design' | 'implementation', string> = { design: 'approve design?', implementation: 'approve build?' };
 
 const NO_STATUS_TAG = 'no status';
+const STOPPED_TAG = 'stopped';
 
 const NOTE_PLACEHOLDER = 'Note';
 /** The note box's placeholder wherever a note means the work needs changes. */
@@ -215,7 +216,8 @@ function boxesOf(r: WorkRecord, answerState: AnswerState | null): GateBox[] {
   });
 }
 
-function tagOf(r: WorkRecord, ready: ReturnType<typeof readyToMerge> | null, answerState: AnswerState | null, silent: boolean): string {
+function tagOf(r: WorkRecord, ready: ReturnType<typeof readyToMerge> | null, answerState: AnswerState | null, silent: boolean, stopped: boolean): string {
+  if (stopped) return STOPPED_TAG;
   if (answerState !== null) return ANSWER_TAG[answerState];
   switch (r.state) {
     case 'working': return silent ? 'working, nothing since' : 'working';
@@ -273,6 +275,8 @@ function recordCard(r: WorkRecord, answers: AnswerRow[], factsOf: (n: number | n
   const gate = r.gate;
   const approvalGate = gate !== 'prep' && r.state === 'handed-off' && r.approved[gate] === undefined ? gate : null;
   const url = main?.url ?? (kind === 'pr' ? `https://github.com/${r.repo}/pull/${number}` : issueUrl(r.repo, number));
+  // The Mac service stopped the session and handed the card back: paused as the session left it, or by giving up its claim.
+  const stopped = r.stopHint !== null && (answerState === null ? r.state === 'paused' : answerState === 'gave-up' && found?.answer.giveUpHint === r.stopHint);
 
   const card: CardView = {
     key: itemKey(r.repo, number),
@@ -283,7 +287,7 @@ function recordCard(r: WorkRecord, answers: AnswerRow[], factsOf: (n: number | n
     kind,
     version: r.version,
     boxes: boxesOf(r, answerState),
-    tag: tagOf(r, ready, answerState, silent),
+    tag: tagOf(r, ready, answerState, silent, stopped),
     tone: toneOf(shownTurn, ready, answerState),
     sessionGone: silent,
     turn: shownTurn,
@@ -301,7 +305,7 @@ function recordCard(r: WorkRecord, answers: AnswerRow[], factsOf: (n: number | n
     noteLabel: prepDone ? NEEDS_CHANGES_PLACEHOLDER : NOTE_PLACEHOLDER,
     answerState,
     lastAnswer: found ? { at: found.answer.at, note: found.answer.note, choices: found.answer.choices, approval: found.answer.approval } : null,
-    gaveUpHint: found?.state === 'gave-up' ? found.answer.giveUpHint : null,
+    gaveUpHint: found?.state === 'gave-up' ? found.answer.giveUpHint : stopped ? r.stopHint : null,
     stuck: found?.stuck ?? null,
     rebase: rebaseOffer(ready, pr, answerState),
     links: {

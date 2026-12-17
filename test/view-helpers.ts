@@ -14,7 +14,7 @@ export function record(over: Partial<WorkRecord> = {}): WorkRecord {
     id: 1, repo: 'o/r', issue: null, pr: 5, hasDesign: true, gate: 'implementation', state: 'working', reached: 'implementation',
     ask: 'Building it', questions: [], toTest: null, backReason: null, approved: { design: ago(600) },
     rounds: { design: 1, implementation: 0, prep: 0 }, prepSha: null,
-    version: 3, turnSince: ago(120), writtenAt: ago(120), confirmedAt: null, startedAt: ago(2000), endedAt: null, endedHow: null,
+    version: 3, turnSince: ago(120), writtenAt: ago(120), confirmedAt: null, startedAt: ago(2000), endedAt: null, endedHow: null, stopHint: null,
     ...over,
   };
 }

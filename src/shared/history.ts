@@ -81,6 +81,7 @@ function itemFromLog(row: HistorySource['log'][number]): Item | null {
       return eventItem(row.at, c.by === 'service' ? 'The Mac service picked up the answers' : 'A session picked up the answers');
     case 'service':
       if (c.ended) return eventItem(row.at, c.ended === 'merged' ? 'Merged' : 'Closed');
+      if (c.stopped) return eventItem(row.at, 'The Mac service stopped the session');
       if (c.gaveUp) return eventItem(row.at, 'The session gave up');
       return null;
     case 'start-again':
