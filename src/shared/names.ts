@@ -21,6 +21,8 @@ export const SERVICE_WORKING_ASK = 'A Mac session is working on your answers';
 export const GAVE_UP_ASK = 'A Mac session gave up on your answers';
 /** Written when the owner frees the answers a silent session claimed, so the Mac service starts a fresh one. */
 export const START_AGAIN_ASK = 'You asked to start again; waiting for a Mac session';
+/** Written when the Mac service stopped one of its sessions while the item was still marked as working; it hands it to the owner. */
+export const STOPPED_ASK = 'The Mac service stopped the session before it finished';
 
 /** The longest note an answer may carry. */
 export const NOTE_MAX = 2000;
@@ -30,14 +32,17 @@ export const DAY_MS = 24 * 60 * 60 * 1000;
 /** How long an answer may wait for a Claude session to claim it before the board says nobody has. */
 export const PICKUP_GRACE_MS = 10 * 60 * 1000;
 
-/** How long the Mac service lets a session run, unless its config says otherwise. */
-export const SESSION_LIMIT_MS = 60 * 60 * 1000;
+/** The longest the Mac service lets a session run, however busy, unless its config says otherwise. */
+export const SESSION_LIMIT_MS = 4 * 60 * 60 * 1000;
+
+/** How long the Mac service lets a session's transcript go without a new entry before it stops the session, unless its config says otherwise. */
+export const SESSION_SILENCE_MS = 30 * 60 * 1000;
 
 /**
- * How long a session that claimed answers may go with no sign of life (no confirmation, nothing new on GitHub)
- * before the board says it may be stuck: as long as a session the Mac service starts may run.
+ * How long a chat session that claimed answers may go with no sign of life (no confirmation, nothing new on GitHub)
+ * before the board says it may be stuck.
  */
-export const WORKING_STALLS_MS = SESSION_LIMIT_MS;
+export const WORKING_STALLS_MS = 60 * 60 * 1000;
 
 /**
  * How long work Claude marked as working may go with nothing written, confirmed or pushed before the board

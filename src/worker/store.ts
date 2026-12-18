@@ -3,7 +3,7 @@
 // other's results from JavaScript, so a statement that must depend on an earlier one asks the database itself
 // (a `WHERE EXISTS` over what the earlier statement wrote).
 import type { HistorySource } from '../shared/history.ts';
-import { GAVE_UP_ASK, SERVICE_WORKING_ASK, START_AGAIN_ASK, WORKING_ASK } from '../shared/names.ts';
+import { GAVE_UP_ASK, SERVICE_WORKING_ASK, START_AGAIN_ASK, STOPPED_ASK, WORKING_ASK } from '../shared/names.ts';
 import {
   APPROVAL_CHOICES, Refused, applySet, checkAnswer, itemKey, movesBack, turnOf, type Actor, type AnswerInput, type AnswerRow, type Found, type RecordFields, type State,
   type Stamp, type StatusInput, type WorkRecord,
@@ -49,6 +49,7 @@ interface WorkRow {
   started_at: string;
   ended_at: string | null;
   ended_how: WorkRecord['endedHow'];
+  stop_hint: string | null;
 }
 
 interface AnswerDbRow {
@@ -78,7 +79,7 @@ function toRecord(r: WorkRow): WorkRecord {
     id: r.id, repo: r.repo, issue: r.issue, pr: r.pr, hasDesign: r.has_design === 1, gate: r.gate, state: r.state, reached: r.reached,
     ask: r.ask, questions: JSON.parse(r.questions), toTest: r.to_test, backReason: r.back_reason, approved: JSON.parse(r.approved),
     rounds: JSON.parse(r.rounds), prepSha: r.prep_sha, version: r.version, turnSince: r.turn_since, writtenAt: r.written_at,
-    confirmedAt: r.confirmed_at, startedAt: r.started_at, endedAt: r.ended_at, endedHow: r.ended_how,
+    confirmedAt: r.confirmed_at, startedAt: r.started_at, endedAt: r.ended_at, endedHow: r.ended_how, stopHint: r.stop_hint,
   };
 }
 
@@ -222,7 +223,8 @@ export async function setStatus(
     db
       .prepare(
         `UPDATE work SET issue = ?, pr = ?, has_design = ?, gate = ?, state = ?, reached = ?, ask = ?, questions = ?, to_test = ?,
-          back_reason = ?, approved = ?, rounds = ?, prep_sha = ?, version = ?, turn_since = ?, written_at = ?, ended_at = NULL, ended_how = NULL
+          back_reason = ?, approved = ?, rounds = ?, prep_sha = ?, version = ?, turn_since = ?, written_at = ?, ended_at = NULL, ended_how = NULL,
+          stop_hint = NULL
          WHERE id = ? AND version = ? AND json(approved) = json(?) AND ${reopens ? "ended_how = 'closed'" : 'ended_at IS NULL'} RETURNING id`,
       )
       .bind(
@@ -388,17 +390,19 @@ async function claimedFrom(db: Db, answerIds: number[]): Promise<AnswerDbRow | n
 /**
  * Puts the record back as it was before the claim, or hands it to the owner: it sets the state, the ask and the turn time,
  * but only while no claim other than these answers is still live, so a late note's claim leaves the first claim's work alone.
+ * A `stopHint` (a string, or null to clear it) replaces the record's; left out, the record keeps its own.
  */
-function putRecordBack(db: Db, first: AnswerDbRow, answerIds: number[], state: State, ask: string, turnSince: string | null): Stmt {
+function putRecordBack(db: Db, first: AnswerDbRow, answerIds: number[], state: State, ask: string, turnSince: string | null, stopHint?: string | null): Stmt {
   const claimedVersion = first.claimed_at_version ?? first.version;
+  const setHint = stopHint === undefined ? [] : [stopHint];
   return db
     .prepare(
-      `UPDATE work SET state = ?, ask = ?, turn_since = ?
+      `UPDATE work SET state = ?, ask = ?, turn_since = ?${stopHint === undefined ? '' : ', stop_hint = ?'}
        WHERE id = ? AND version = ? AND state = 'working' AND ended_at IS NULL
          AND NOT EXISTS (SELECT 1 FROM answer WHERE work_id = ? AND claimed_at_version = ? AND claimed_at IS NOT NULL AND gave_up_at IS NULL
            AND id NOT IN (${placeholders(answerIds.length)}))`,
     )
-    .bind(state, ask, turnSince, first.work_id, claimedVersion, first.work_id, claimedVersion, ...answerIds);
+    .bind(state, ask, turnSince, ...setHint, first.work_id, claimedVersion, first.work_id, claimedVersion, ...answerIds);
 }
 
 /** The columns an answer's claim set, cleared so the answer waits again. */
@@ -435,15 +439,47 @@ export async function unclaim(db: Db, answerIds: number[]): Promise<void> {
 export async function giveUp(db: Db, answerIds: number[], hint: string, now: string): Promise<void> {
   const first = await claimedFrom(db, answerIds);
   if (!first || first.state_before === null) return;
+  await db.batch(giveUpStmts(db, first, answerIds, hint, GAVE_UP_ASK, now));
+}
+
+function giveUpStmts(db: Db, first: AnswerDbRow, answerIds: number[], hint: string, ask: string, now: string, stopped = false): Stmt[] {
   const gaveUp = 'EXISTS (SELECT 1 FROM answer WHERE id = ? AND gave_up_at = ?)';
-  const handBackTo = handBackState(first);
-  await db.batch([
-    putRecordBack(db, first, answerIds, handBackTo, GAVE_UP_ASK, now),
+  return [
+    putRecordBack(db, first, answerIds, handBackState(first), ask, now, stopped ? hint : null),
     db
       .prepare(`UPDATE answer SET gave_up_at = ?, give_up_hint = ? WHERE id IN (${placeholders(answerIds.length)}) AND claimed_at IS NOT NULL AND gave_up_at IS NULL`)
       .bind(now, hint, ...answerIds),
-    logStmt(db, first.work_id, now, 'service', { gaveUp: answerIds, hint }, gaveUp, [first.id, now]),
-  ]);
+    logStmt(db, first.work_id, now, 'service', { gaveUp: answerIds, hint, ...(stopped ? { stopped: true } : {}) }, gaveUp, [first.id, now]),
+  ];
+}
+
+/**
+ * The Mac service stopped a session that was working on the item. A record still working goes back to the owner with
+ * the hint kept on it: if the service's own claim on its answers is live, by giving those answers up; otherwise paused,
+ * as the session left it. A record the session had already handed on is left alone. True when it handed the record back.
+ */
+export async function sessionStopped(db: Db, ref: ItemRef, hint: string, now: string): Promise<boolean> {
+  const r = await findWork(db, ref);
+  if (!r || r.state !== 'working') return false;
+  const { results } = await db
+    .prepare(`SELECT id FROM answer WHERE work_id = ? AND claimed_by = 'service' AND claimed_at_version = ? AND claimed_at IS NOT NULL AND gave_up_at IS NULL ORDER BY id`)
+    .bind(r.id, r.version)
+    .all<{ id: number }>();
+  const answerIds = results.map((a) => a.id);
+  const first = await claimedFrom(db, answerIds);
+  if (first && first.state_before !== null) {
+    await db.batch(giveUpStmts(db, first, answerIds, hint, STOPPED_ASK, now, true));
+  } else {
+    const handedBack = "EXISTS (SELECT 1 FROM work WHERE id = ? AND state = 'paused' AND ask = ? AND turn_since = ?)";
+    await db.batch([
+      db
+        .prepare("UPDATE work SET state = 'paused', ask = ?, turn_since = ?, stop_hint = ? WHERE id = ? AND version = ? AND state = 'working' AND ended_at IS NULL")
+        .bind(STOPPED_ASK, now, hint, r.id, r.version),
+      logStmt(db, r.id, now, 'service', { stopped: true, hint }, handedBack, [r.id, STOPPED_ASK, now]),
+    ]);
+  }
+  const after = await recordById(db, r.id);
+  return after.state !== 'working';
 }
 
 /**
@@ -468,7 +504,7 @@ export async function startAgain(db: Db, ref: ItemRef, version: number, now: str
   const handedBack = 'EXISTS (SELECT 1 FROM work WHERE id = ? AND version = ? AND state = ? AND ask = ? AND turn_since = ?)';
   const handedBackParams = [r.id, r.version, handBackTo, START_AGAIN_ASK, now];
   const batch = (await db.batch([
-    putRecordBack(db, first, answerIds, handBackTo, START_AGAIN_ASK, now),
+    putRecordBack(db, first, answerIds, handBackTo, START_AGAIN_ASK, now, null),
     db
       .prepare(
         `UPDATE answer SET ${CLEAR_CLAIM}, released_at = ?
@@ -526,7 +562,7 @@ export async function endWork(db: Db, workId: number, how: 'merged' | 'closed', 
 export async function importWork(
   db: Db,
   ref: ItemRef,
-  r: Omit<WorkRecord, 'id' | 'repo' | 'version' | 'endedAt' | 'endedHow' | 'confirmedAt'>,
+  r: Omit<WorkRecord, 'id' | 'repo' | 'version' | 'endedAt' | 'endedHow' | 'confirmedAt' | 'stopHint'>,
   now: string,
 ): Promise<WorkRecord> {
   if (await findWork(db, ref)) throw new Refused(`${itemKey(ref.repo, ref.n)} already has a record on the board`);

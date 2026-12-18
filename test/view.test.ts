@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Facts } from '../src/shared/facts.ts';
-import { PICKUP_GRACE_MS, WORKING_STALLS_MS } from '../src/shared/names.ts';
+import { PICKUP_GRACE_MS, STOPPED_ASK, WORKING_STALLS_MS } from '../src/shared/names.ts';
 import { buildView, readyToMerge, type BoardView, type CardView } from '../src/shared/view.ts';
 import type { AnswerRow, WorkRecord } from '../src/shared/work.ts';
 import { NOW, ago, answer, facts, layout, pinnedVerses, record, searchBox, toolsState } from './view-helpers.ts';
@@ -371,6 +371,28 @@ describe('answer state', () => {
     expect(c.gaveUpHint).toBe('Its output is the newest x.log');
     expect(c.toTest).toBe('open the preview');
     expect(state([answer({ at: ago(2) })]).gaveUpHint).toBeNull();
+  });
+
+  describe('when the Mac service stopped the session', () => {
+    const HINT = 'Stopped because it ran for 4 h. Its transcript: /t.jsonl.';
+
+    it('says stopped, with the hint, on a card handed back from working, waiting on the owner', () => {
+      const c = state([], record({ state: 'paused', questions: [], ask: STOPPED_ASK, stopHint: HINT, turnSince: ago(5) }));
+      expect(c).toMatchObject({ tag: 'stopped', gaveUpHint: HINT, turn: 'owner', answerState: null });
+    });
+
+    it('says stopped, with the hint, when the stop gave up the service’s claim', () => {
+      const r = record({ state: 'paused', questions: paused.questions, ask: STOPPED_ASK, stopHint: HINT, turnSince: ago(5) });
+      const c = state([answer({ at: ago(90), claimedAt: ago(85), claimedBy: 'service', gaveUpAt: ago(5), giveUpHint: HINT })], r);
+      expect(c).toMatchObject({ tag: 'stopped', gaveUpHint: HINT, turn: 'owner' });
+    });
+
+    it('says what a later answer says once the owner has answered, and a later give-up as a give-up', () => {
+      const r = record({ state: 'paused', questions: [], ask: STOPPED_ASK, stopHint: HINT });
+      expect(state([answer({ at: ago(2) })], r)).toMatchObject({ tag: 'sent', gaveUpHint: null });
+      const later = state([answer({ at: ago(90), claimedAt: ago(85), claimedBy: 'service', gaveUpAt: ago(5), giveUpHint: 'Its output is x.log' })], r);
+      expect(later).toMatchObject({ tag: 'Claude gave up', gaveUpHint: 'Its output is x.log' });
+    });
   });
 
   it('says paused, not 0 questions, for a paused gate with no questions, as after a give-up from working', () => {

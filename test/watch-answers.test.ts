@@ -13,7 +13,7 @@ function record(over: Partial<WorkRecord> = {}): WorkRecord {
     id: 1, repo: 'acme/x', issue: null, pr: 5, hasDesign: true, gate: 'implementation', state: 'handed-off', reached: 'implementation',
     ask: 'Look it over', questions: [{ n: 1, text: 'Colour?', choices: ['leave', 'change'], defaultChoice: 'leave' }], toTest: 'open it',
     backReason: null, approved: {}, rounds: { design: 1, implementation: 1, prep: 0 }, prepSha: null, version: 3,
-    turnSince: '2026-11-08T10:00:00Z', writtenAt: '2026-11-08T10:00:00Z', confirmedAt: null, startedAt: '2026-11-01T00:00:00Z', endedAt: null, endedHow: null,
+    turnSince: '2026-11-08T10:00:00Z', writtenAt: '2026-11-08T10:00:00Z', confirmedAt: null, startedAt: '2026-11-01T00:00:00Z', endedAt: null, endedHow: null, stopHint: null,
     ...over,
   };
 }

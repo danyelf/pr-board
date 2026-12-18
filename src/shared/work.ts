@@ -41,6 +41,8 @@ export interface WorkRecord {
   startedAt: string;
   endedAt: string | null;
   endedHow: 'merged' | 'closed' | null;
+  /** When the Mac service stopped a session working on this, why and where its work is; cleared by the next status. */
+  stopHint: string | null;
 }
 
 export interface SetInput {
@@ -86,7 +88,7 @@ export interface AnswerRow {
 }
 
 /** The fields of a record a new status works out; the rest come from the item and from the record's start and end. */
-export type RecordFields = Omit<WorkRecord, 'id' | 'repo' | 'issue' | 'pr' | 'startedAt' | 'endedAt' | 'endedHow' | 'confirmedAt'>;
+export type RecordFields = Omit<WorkRecord, 'id' | 'repo' | 'issue' | 'pr' | 'startedAt' | 'endedAt' | 'endedHow' | 'confirmedAt' | 'stopHint'>;
 
 /** A new status as the board takes it: the status itself, the issue it belongs to, and the PR it replaces. */
 export type StatusInput = SetInput & { issue: number | null; replaces: number | null };
