@@ -24,8 +24,8 @@ export type Tone = 'owner' | 'claude' | 'ready' | 'blocked' | 'nobody';
 
 /**
  * Where the owner's answers to the record's current version have got to.
- * 'awaiting-pickup': nobody has claimed one yet, within the grace period.
- * 'not-picked-up': still unclaimed after it, so it is back with the owner.
+ * 'awaiting-pickup': nobody has claimed one yet, within the grace period or while the session working on the item is alive.
+ * 'not-picked-up': still unclaimed after that, so it is back with the owner.
  * 'picked-up': a Claude session claimed them.
  * 'stalled': a session claimed them and nothing has come from it for a while, so it may be stuck.
  * 'service-working': the Mac service claimed them and is running a session.
@@ -106,6 +106,8 @@ const BACK_WITH_OWNER: ReadonlySet<AnswerState> = new Set(['not-picked-up', 'sta
 
 const APPROVE_TAG: Record<'design' | 'implementation', string> = { design: 'approve design?', implementation: 'approve build?' };
 
+/** The tag for an unclaimed note to a record marked as working, which only that session can pick up. */
+const SENT_TO_SESSION_TAG = 'sent, waiting for the session';
 const NO_STATUS_TAG = 'no status';
 const STOPPED_TAG = 'stopped';
 
@@ -141,6 +143,11 @@ export function readyToMerge(r: WorkRecord, f: Facts | undefined): { ready: true
 
 function time(iso: string): number {
   return Date.parse(iso);
+}
+
+/** Work marked as working with nothing written, confirmed or pushed for a while: the session seems to be gone. */
+function goneSilent(r: WorkRecord, activity: string, now: Date): boolean {
+  return r.state === 'working' && now.getTime() - time(activity) >= WORKING_GOES_SILENT_MS;
 }
 
 function isOpen(f: Facts): boolean {
@@ -185,7 +192,9 @@ function answerStateOf(r: WorkRecord, answers: AnswerRow[], activity: string, no
     const first = unclaimed[0]!;
     // An answer freed from a stalled claim gets a fresh grace period from when it was freed.
     const waitingFrom = first.releasedAt !== null && time(first.releasedAt) > time(first.at) ? first.releasedAt : first.at;
-    return now.getTime() - time(waitingFrom) >= PICKUP_GRACE_MS
+    // The Mac service leaves a working record alone, so its note waits for that session as long as the session is alive.
+    const sessionAlive = r.state === 'working' && !goneSilent(r, activity, now);
+    return !sessionAlive && now.getTime() - time(waitingFrom) >= PICKUP_GRACE_MS
       ? { state: 'not-picked-up', answer: last, since: waitingFrom, stuck: null }
       : { state: 'awaiting-pickup', answer: last, since: null, stuck: null };
   }
@@ -218,6 +227,7 @@ function boxesOf(r: WorkRecord, answerState: AnswerState | null): GateBox[] {
 
 function tagOf(r: WorkRecord, ready: ReturnType<typeof readyToMerge> | null, answerState: AnswerState | null, silent: boolean, stopped: boolean): string {
   if (stopped) return STOPPED_TAG;
+  if (answerState === 'awaiting-pickup' && r.state === 'working') return SENT_TO_SESSION_TAG;
   if (answerState !== null) return ANSWER_TAG[answerState];
   switch (r.state) {
     case 'working': return silent ? 'working, nothing since' : 'working';
@@ -268,8 +278,7 @@ function recordCard(r: WorkRecord, answers: AnswerRow[], factsOf: (n: number | n
   const found = answerStateOf(r, answers, activity, now);
   const answerState = found?.state ?? null;
   const turn = turnOf(r.state);
-  // Work marked as working with nothing written, confirmed or pushed for a while: the session seems to be gone.
-  const silent = answerState === null && r.state === 'working' && now.getTime() - time(activity) >= WORKING_GOES_SILENT_MS;
+  const silent = answerState === null && goneSilent(r, activity, now);
   // Once answered, the card is with Claude until the answer comes back to the owner, whatever the record's state says.
   const shownTurn = silent ? 'owner' : answerState === null ? turn : BACK_WITH_OWNER.has(answerState) ? 'owner' : 'claude';
   const gate = r.gate;

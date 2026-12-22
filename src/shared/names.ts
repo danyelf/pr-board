@@ -29,7 +29,10 @@ export const NOTE_MAX = 2000;
 
 export const DAY_MS = 24 * 60 * 60 * 1000;
 
-/** How long an answer may wait for a Claude session to claim it before the board says nobody has. */
+/**
+ * How long an answer may wait for a Claude session to claim it before the board says nobody has. A note to work
+ * marked as working waits longer, until that session goes quiet (WORKING_GOES_SILENT_MS).
+ */
 export const PICKUP_GRACE_MS = 10 * 60 * 1000;
 
 /** The longest the Mac service lets a session run, however busy, unless its config says otherwise. */
