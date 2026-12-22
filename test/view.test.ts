@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Facts } from '../src/shared/facts.ts';
-import { PICKUP_GRACE_MS, STOPPED_ASK, WORKING_STALLS_MS } from '../src/shared/names.ts';
+import { PICKUP_GRACE_MS, STOPPED_ASK, WORKING_GOES_SILENT_MS, WORKING_STALLS_MS } from '../src/shared/names.ts';
 import { buildView, readyToMerge, type BoardView, type CardView } from '../src/shared/view.ts';
 import type { AnswerRow, WorkRecord } from '../src/shared/work.ts';
 import { NOW, ago, answer, facts, layout, pinnedVerses, record, searchBox, toolsState } from './view-helpers.ts';
@@ -414,10 +414,41 @@ describe('answer state', () => {
     expect(c.answerState).toBe('awaiting-pickup');
   });
 
-  it('treats a note sent while Claude is working the same way', () => {
-    const r = record({ state: 'working' });
-    expect(state([answer({ at: ago(3) })], r).answerState).toBe('awaiting-pickup');
-    expect(state([answer({ at: ago(11) })], r).answerState).toBe('not-picked-up');
+  describe('a note sent while Claude is working', () => {
+    const silentMin = WORKING_GOES_SILENT_MS / MIN;
+    const sentTo = (noteMin: number, quietMin: number, over: Partial<WorkRecord> = {}) =>
+      view([record({ state: 'working', writtenAt: ago(quietMin), confirmedAt: null, ...over })], [answer({ at: ago(noteMin) })], [facts({ lastActivityAt: ago(quietMin) })]);
+
+    it('stays with Claude past the grace period while the session shows signs of life', () => {
+      for (const noteMin of [3, 11, silentMin - 1]) {
+        const v = sentTo(noteMin, silentMin - 1);
+        expect(sectionOf(v, 'o/r#5')).toBe('onClaude');
+        expect(v.onClaude[0]).toMatchObject({ answerState: 'awaiting-pickup', tag: 'sent, waiting for the session', tone: 'claude', turn: 'claude' });
+      }
+    });
+
+    it('comes back to the owner once the session has gone quiet, waiting since the note was sent', () => {
+      const v = sentTo(30, silentMin);
+      expect(sectionOf(v, 'o/r#5')).toBe('waiting');
+      expect(v.waiting[0]).toMatchObject({ answerState: 'not-picked-up', tag: 'sent, not picked up', tone: 'owner', waitingSince: ago(30) });
+    });
+
+    it('stays with Claude when the session confirmed the record after the note, however old the note is', () => {
+      expect(sectionOf(sentTo(300, 400, { confirmedAt: ago(5) }), 'o/r#5')).toBe('onClaude');
+    });
+
+    it.each(['session', 'service'] as const)('stays with Claude when a %s claimed an earlier answer recently, though nothing else has come from it', (claimedBy) => {
+      const r = record({ state: 'working', writtenAt: ago(180), confirmedAt: null });
+      const claimed = answer({ id: 1, at: ago(25), claimedAt: ago(20), claimedBy });
+      const v = view([r], [claimed, answer({ id: 2, at: ago(11) })], [facts({ lastActivityAt: ago(180) })]);
+      expect(sectionOf(v, 'o/r#5')).toBe('onClaude');
+    });
+
+    it('still gets the grace period when the session had nearly gone quiet as the note was sent', () => {
+      const v = sentTo(5, silentMin + 1);
+      expect(sectionOf(v, 'o/r#5')).toBe('onClaude');
+      expect(v.onClaude[0]!.tag).toBe('sent, waiting for the session');
+    });
   });
 
   it('has no answer state with no answers', () => {
