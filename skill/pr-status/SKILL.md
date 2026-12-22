@@ -113,7 +113,7 @@ It costs nothing while it waits. The rules:
 - When you write a status for an item the running watcher doesn't cover, stop that watcher and start one that covers all your items. Never run two.
 - When it exits, it has claimed an answer (which sets the record to working, with the ask "Working on your answers") and printed it. Start it again for all your items straight away, then deal with what it printed, so a note Danyel sends meanwhile still reaches you.
 
-The watcher matters most while you are working. The Mac service leaves an item in the working state alone, so a note Danyel sends while you work waits for your watcher; with none running, it sits there, and after a while the board puts it back in front of Danyel as not picked up.
+The watcher matters most while you are working. The Mac service leaves an item in the working state alone, so a note Danyel sends while you work waits for your watcher; with none running, it sits there unread, and the board puts it back in front of Danyel only once the item has been quiet for 2 hours.
 
 Act on each answer:
 

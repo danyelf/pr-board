@@ -437,8 +437,17 @@ describe('answer state', () => {
       expect(sectionOf(sentTo(300, 400, { confirmedAt: ago(5) }), 'o/r#5')).toBe('onClaude');
     });
 
+    it.each(['session', 'service'] as const)('stays with Claude when a %s claimed an earlier answer recently, though nothing else has come from it', (claimedBy) => {
+      const r = record({ state: 'working', writtenAt: ago(180), confirmedAt: null });
+      const claimed = answer({ id: 1, at: ago(25), claimedAt: ago(20), claimedBy });
+      const v = view([r], [claimed, answer({ id: 2, at: ago(11) })], [facts({ lastActivityAt: ago(180) })]);
+      expect(sectionOf(v, 'o/r#5')).toBe('onClaude');
+    });
+
     it('still gets the grace period when the session had nearly gone quiet as the note was sent', () => {
-      expect(sectionOf(sentTo(5, silentMin + 1), 'o/r#5')).toBe('onClaude');
+      const v = sentTo(5, silentMin + 1);
+      expect(sectionOf(v, 'o/r#5')).toBe('onClaude');
+      expect(v.onClaude[0]!.tag).toBe('sent, waiting for the session');
     });
   });
 

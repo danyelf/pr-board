@@ -161,7 +161,7 @@ function plural(n: number, word: string): string {
 interface FoundState {
   state: AnswerState;
   answer: AnswerRow;
-  /** For the states back with the owner, when it came back; for a stalled claim, the last sign of life. */
+  /** For the states back with the owner, what its wait is counted from: when the answer was sent, freed or claimed, or a stalled claim's last sign of life. */
   since: string | null;
   stuck: CardView['stuck'];
 }
@@ -193,7 +193,9 @@ function answerStateOf(r: WorkRecord, answers: AnswerRow[], activity: string, no
     // An answer freed from a stalled claim gets a fresh grace period from when it was freed.
     const waitingFrom = first.releasedAt !== null && time(first.releasedAt) > time(first.at) ? first.releasedAt : first.at;
     // The Mac service leaves a working record alone, so its note waits for that session as long as the session is alive.
-    const sessionAlive = r.state === 'working' && !goneSilent(r, activity, now);
+    // Claiming an earlier answer is a sign of life too, though it writes no status.
+    const claims = live.map((a) => a.claimedAt).filter((t): t is string => t !== null);
+    const sessionAlive = r.state === 'working' && !goneSilent(r, newest([activity, ...claims]), now);
     return !sessionAlive && now.getTime() - time(waitingFrom) >= PICKUP_GRACE_MS
       ? { state: 'not-picked-up', answer: last, since: waitingFrom, stuck: null }
       : { state: 'awaiting-pickup', answer: last, since: null, stuck: null };
