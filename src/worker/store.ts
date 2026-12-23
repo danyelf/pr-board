@@ -328,6 +328,9 @@ export async function unclaimedAnswers(db: Db, refs: ItemRef[]): Promise<Found[]
   return out;
 }
 
+/** SQLite keeps a CROSS JOIN in the order written. With a plain JOIN it reads every answer ever given, ended work's too. */
+const OPEN_WORK_ANSWERS = 'SELECT a.* FROM work w CROSS JOIN answer a ON a.work_id = w.id WHERE w.ended_at IS NULL';
+
 /**
  * For the Mac service. Records in the working state are left out, whether a claim set it or a session wrote it, so the
  * service never starts a second session beside one that is working. A note to such a record waits for that session's watcher.
@@ -337,8 +340,7 @@ export async function unclaimedAnswers(db: Db, refs: ItemRef[]): Promise<Found[]
 export async function unclaimedOlderThan(db: Db, before: string): Promise<Found[]> {
   const { results } = await db
     .prepare(
-      `SELECT a.* FROM answer a JOIN work w ON w.id = a.work_id
-       WHERE w.ended_at IS NULL AND a.claimed_at IS NULL AND (a.at < ? OR (a.rebase = 1 AND a.version = w.version)) AND w.state <> 'working'
+      `${OPEN_WORK_ANSWERS} AND a.claimed_at IS NULL AND (a.at < ? OR (a.rebase = 1 AND a.version = w.version)) AND w.state <> 'working'
        ORDER BY a.id`,
     )
     .bind(before)
@@ -519,17 +521,13 @@ export async function startAgain(db: Db, ref: ItemRef, version: number, now: str
 /** Answers claimed by the service that it hasn't given up on, while the record is still at the version it had when they were claimed. */
 export async function serviceClaims(db: Db): Promise<Found[]> {
   const { results } = await db
-    .prepare(
-      `SELECT a.* FROM answer a JOIN work w ON w.id = a.work_id
-       WHERE w.ended_at IS NULL AND a.claimed_at_version = w.version AND a.claimed_by = 'service' AND a.gave_up_at IS NULL ORDER BY a.id`,
-    )
+    .prepare(`${OPEN_WORK_ANSWERS} AND a.claimed_at_version = w.version AND a.claimed_by = 'service' AND a.gave_up_at IS NULL ORDER BY a.id`)
     .all<AnswerDbRow>();
   return withRecords(db, results.map(toAnswer));
 }
 
 /** The answers the board shows for open work: every answer to the record's current version, and the newest one a session gave up on. */
-const SHOWN_ANSWERS = `SELECT a.* FROM answer a JOIN work w ON w.id = a.work_id
-  WHERE w.ended_at IS NULL AND (a.version = w.version OR a.id = (
+const SHOWN_ANSWERS = `${OPEN_WORK_ANSWERS} AND (a.version = w.version OR a.id = (
     SELECT g.id FROM answer g WHERE g.work_id = a.work_id AND g.gave_up_at IS NOT NULL ORDER BY g.gave_up_at DESC, g.id DESC LIMIT 1))`;
 
 /** Every open record and the answers the board shows for it. */
