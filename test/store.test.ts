@@ -5,6 +5,7 @@ import {
   addAnswer, answersFor, claim, claimComment, commentDone, commentFailed, commentsDue, confirm, endWork, findWork, giveUp, historyFor, importWork, openWork, serviceClaims,
   sessionStopped, setStatus, startAgain, unclaim, unclaimedAnswers, unclaimedOlderThan, type Db,
 } from '../src/worker/store.ts';
+import { openPickups, openProposals } from '../src/worker/backlog-store.ts';
 import { sqliteDb } from './sqlite-d1.ts';
 
 const T0 = '2026-11-20T10:00:00.000Z';
@@ -700,6 +701,21 @@ describe('listing answers', () => {
       expect(plan.filter((d) => d.startsWith('SCAN') && !d.includes('USING INDEX work_open')), sql).toEqual([]);
       // Looking for a card's given-up answer must not read all the card's answers again, once for each of them.
       expect(plan.filter((d) => d.startsWith('SEARCH g') && !d.includes('answer_gave_up')), sql).toEqual([]);
+    }
+  });
+
+  it('reads only the pick-ups, proposals and closing comments still to deal with, not the finished ones', async () => {
+    const asked: string[] = [];
+    const spy: Db = { ...db, prepare: (sql) => (asked.push(sql), db.prepare(sql)) };
+    await openPickups(spy);
+    await openProposals(spy);
+    await commentsDue(spy);
+    expect(asked).toHaveLength(3);
+    for (const sql of asked) {
+      const { results } = await db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all<{ detail: string }>();
+      // The indexes a scan may go through hold only unfinished rows, and history_start has one row.
+      const whole = results.map((r) => r.detail).filter((d) => d.startsWith('SCAN') && !/USING INDEX (pickup_not_done|pickup_open|work_comment_due)$|^SCAN history_start$/.test(d));
+      expect(whole, sql).toEqual([]);
     }
   });
 });
