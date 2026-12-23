@@ -696,8 +696,10 @@ describe('listing answers', () => {
     expect(asked).toHaveLength(5);
     for (const sql of asked) {
       const { results } = await db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all<{ detail: string }>();
-      const scans = results.map((r) => r.detail).filter((d) => d.startsWith('SCAN') && !d.includes('USING INDEX work_open'));
-      expect(scans, sql).toEqual([]);
+      const plan = results.map((r) => r.detail);
+      expect(plan.filter((d) => d.startsWith('SCAN') && !d.includes('USING INDEX work_open')), sql).toEqual([]);
+      // Looking for a card's given-up answer must not read all the card's answers again, once for each of them.
+      expect(plan.filter((d) => d.startsWith('SEARCH g') && !d.includes('answer_gave_up')), sql).toEqual([]);
     }
   });
 });
