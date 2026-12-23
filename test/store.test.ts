@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { GAVE_UP_ASK, SERVICE_WORKING_ASK, START_AGAIN_ASK, STOPPED_ASK, WORKING_ASK } from '../src/shared/names.ts';
 import { Refused, type AnswerInput, type AnswerRow, type SetInput } from '../src/shared/work.ts';
 import {
-  addAnswer, claim, claimComment, commentDone, commentFailed, commentsDue, confirm, endWork, findWork, giveUp, historyFor, importWork, openWork, serviceClaims,
+  addAnswer, answersFor, claim, claimComment, commentDone, commentFailed, commentsDue, confirm, endWork, findWork, giveUp, historyFor, importWork, openWork, serviceClaims,
   sessionStopped, setStatus, startAgain, unclaim, unclaimedAnswers, unclaimedOlderThan, type Db,
 } from '../src/worker/store.ts';
 import { sqliteDb } from './sqlite-d1.ts';
@@ -684,6 +684,23 @@ describe('listing answers', () => {
     const got = await openWork(db);
     expect(got.records.map((r) => r.id)).toEqual([record.id]);
     expect(got.answers.map((a) => a.id).sort()).toEqual([first.id, second.id].sort());
+  });
+
+  it('reads only open work and its answers, not the whole history', async () => {
+    const asked: string[] = [];
+    const spy: Db = { ...db, prepare: (sql) => (asked.push(sql), db.prepare(sql)) };
+    await openWork(spy);
+    await answersFor(spy, 1);
+    await serviceClaims(spy);
+    await unclaimedOlderThan(spy, T2);
+    expect(asked).toHaveLength(5);
+    for (const sql of asked) {
+      const { results } = await db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all<{ detail: string }>();
+      const plan = results.map((r) => r.detail);
+      expect(plan.filter((d) => d.startsWith('SCAN') && !d.includes('USING INDEX work_open')), sql).toEqual([]);
+      // Looking for a card's given-up answer must not read all the card's answers again, once for each of them.
+      expect(plan.filter((d) => d.startsWith('SEARCH g') && !d.includes('answer_gave_up')), sql).toEqual([]);
+    }
   });
 });
 
