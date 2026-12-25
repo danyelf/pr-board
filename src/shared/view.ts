@@ -5,6 +5,7 @@ import { newest } from './helpers.ts';
 import { OTHER_SEE_NOTE, PICKUP_GRACE_MS, WORKING_GOES_SILENT_MS, WORKING_STALLS_MS } from './names.ts';
 import { APPROVAL_CHOICES, GATES, gatesOf, itemKey, recordNumber, turnOf, type AnswerRow, type Gate, type WorkRecord } from './work.ts';
 import { labelChanges, wantedLabels } from './labels.ts';
+import { rexOffer, type RexOffer, type RexState } from './rex.ts';
 
 /**
  * Where a gate stands. 'now' is the gate the work is at; once the owner has approved it and answered,
@@ -76,6 +77,8 @@ export interface CardView {
    * way: the base branch's name. The card then offers a button that asks a Mac session to rebase the PR.
    */
   rebase: { base: string } | null;
+  /** The button that opens a Claude session on the item in Rex, on the Mac; null when the Mac service doesn't serve the repo. */
+  rex: RexOffer | null;
   links: { pr: string | null; issue: string | null; preview: string | null; merge: string | null };
   screenshots: string[];
   /** What the Worker should change on GitHub so the labels match the card. */
@@ -265,7 +268,7 @@ function rebaseOffer(ready: ReturnType<typeof readyToMerge> | null, pr: Facts | 
 
 interface Placed { card: CardView; section: 'waiting' | 'onClaude' | 'quiet'; activity: string }
 
-function recordCard(r: WorkRecord, answers: AnswerRow[], factsOf: (n: number | null) => Facts | undefined, now: Date): Placed | null {
+function recordCard(r: WorkRecord, answers: AnswerRow[], factsOf: (n: number | null) => Facts | undefined, rex: RexState, now: Date): Placed | null {
   const number = recordNumber(r);
   const kind = r.pr !== null ? 'pr' : 'issue';
   const main = factsOf(number);
@@ -319,6 +322,7 @@ function recordCard(r: WorkRecord, answers: AnswerRow[], factsOf: (n: number | n
     gaveUpHint: found?.state === 'gave-up' ? found.answer.giveUpHint : stopped ? r.stopHint : null,
     stuck: found?.stuck ?? null,
     rebase: rebaseOffer(ready, pr, answerState),
+    rex: rexOffer(rex, r.repo, [r.pr, r.issue], now),
     links: {
       pr: r.pr !== null ? (pr?.url ?? url) : null,
       issue: issueNumber !== null ? (issue?.url ?? issueUrl(r.repo, issueNumber)) : null,
@@ -333,13 +337,13 @@ function recordCard(r: WorkRecord, answers: AnswerRow[], factsOf: (n: number | n
   return { card, section, activity };
 }
 
-function noRecordCard(f: Facts): Placed {
+function noRecordCard(f: Facts, rex: RexState, now: Date): Placed {
   return {
     card: {
       key: itemKey(f.repo, f.number), repo: f.repo, number: f.number, title: f.title, url: f.url, kind: f.kind,
       version: null, boxes: [], tag: NO_STATUS_TAG, tone: 'owner', sessionGone: false, turn: 'owner', waitingSince: null, startedAt: f.createdAt,
       ask: '', toTest: null, backReason: null, questions: [], approval: null, noteLabel: NOTE_PLACEHOLDER,
-      answerState: null, lastAnswer: null, gaveUpHint: null, stuck: null, rebase: null,
+      answerState: null, lastAnswer: null, gaveUpHint: null, stuck: null, rebase: null, rex: rexOffer(rex, f.repo, [f.number], now),
       links: { pr: f.url, issue: f.linkedIssue !== null ? issueUrl(f.repo, f.linkedIssue) : null, preview: f.previewUrl, merge: null },
       screenshots: f.screenshots,
       // The board keeps labels only on items with a record.
@@ -350,7 +354,9 @@ function noRecordCard(f: Facts): Placed {
   };
 }
 
-export function buildView(records: WorkRecord[], answers: AnswerRow[], facts: Facts[], errors: string[], now: Date): BoardView {
+export function buildView(
+  records: WorkRecord[], answers: AnswerRow[], facts: Facts[], errors: string[], now: Date, rex: RexState = { requests: [], repos: [] },
+): BoardView {
   const byKey = new Map(facts.map((f) => [itemKey(f.repo, f.number), f]));
   const covered = new Set<string>();
   const placed: Placed[] = [];
@@ -358,11 +364,11 @@ export function buildView(records: WorkRecord[], answers: AnswerRow[], facts: Fa
   for (const r of records) {
     if (r.pr !== null) covered.add(itemKey(r.repo, r.pr));
     const mine = answers.filter((a) => a.workId === r.id);
-    const p = recordCard(r, mine, (n) => (n === null ? undefined : byKey.get(itemKey(r.repo, n))), now);
+    const p = recordCard(r, mine, (n) => (n === null ? undefined : byKey.get(itemKey(r.repo, n))), rex, now);
     if (p) placed.push(p);
   }
   for (const f of facts) {
-    if (f.kind === 'pr' && isOpen(f) && !covered.has(itemKey(f.repo, f.number))) placed.push(noRecordCard(f));
+    if (f.kind === 'pr' && isOpen(f) && !covered.has(itemKey(f.repo, f.number))) placed.push(noRecordCard(f, rex, now));
   }
 
   const byActivity = (a: Placed, b: Placed) => time(b.activity) - time(a.activity) || a.card.key.localeCompare(b.card.key);

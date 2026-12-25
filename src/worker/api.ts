@@ -14,6 +14,8 @@ import { GitHubRefused, type editComment, type postComment, type setLabels } fro
 import { keepErrors, keepRead, keptRead, startRefresh, type BacklogRead, type GithubRead } from './github-read-store.ts';
 import { addAnswer, answersFor, claim, claimComment, commentDone, commentFailed, commentGaveUp, commentsDue, confirm, endWork, findWork, giveUp, historyFor, historyOfRecord, importWork, openWork, serviceClaims, sessionStopped, setStatus, startAgain, unclaim, unclaimedAnswers, unclaimedOlderThan, type CommentDue, type ItemRef } from './store.ts';
 import { message } from '../shared/helpers.ts';
+import { DAY_MS, REX_REQUEST_EXPIRES_MS } from '../shared/names.ts';
+import { askRex, rexFailed, rexRequests, takeRex, waitingRex } from './rex-store.ts';
 
 export type { BoardPage };
 
@@ -123,7 +125,8 @@ function queueLabels(env: Env, deps: ApiDeps, cards: CardView[], facts: Facts[])
 async function currentView(env: Env, deps: ApiDeps, given?: FactsResult): Promise<{ view: BoardView; records: WorkRecord[] }> {
   const { records, answers } = await openWork(env.DB);
   const got = given ?? (await keptRead(env.DB)) ?? (await deps.facts(env, records, []));
-  return { view: buildView(records, answers, got.facts, got.errors, deps.now()), records };
+  const rex = { requests: await rexRequests(env.DB), repos: (await lastLook(env.DB))?.repos ?? [] };
+  return { view: buildView(records, answers, got.facts, got.errors, deps.now(), rex), records };
 }
 
 async function cardFor(env: Env, deps: ApiDeps, ref: ItemRef): Promise<CardView | null> {
@@ -255,7 +258,7 @@ async function board(env: Env, deps: ApiDeps): Promise<{ page: BoardPage; timing
   const githubStarted = Date.now();
   const read = await githubFor(env, deps, wanted);
   const githubMs = Date.now() - githubStarted;
-  const view = buildView(records, answers, read.facts, read.errors, nowDate);
+  const view = buildView(records, answers, read.facts, read.errors, nowDate, { requests: await rexRequests(env.DB), repos: look?.repos ?? [] });
 
   const byKey = new Map(read.facts.map((f) => [keyOf(f), f]));
   for (const r of records) {
@@ -293,6 +296,17 @@ function answerInput(b: Record<string, unknown>): AnswerInput {
   const rebase = b.rebase ?? false;
   if (typeof rebase !== 'boolean') throw new BadRequest('"rebase" must be true or false');
   return { version: int(b, 'version'), choices: choices as Record<string, string>, approval: strOrNull(b, 'approval'), note, rebase };
+}
+
+/** The owner asks for a Claude session on the item in Rex; the Mac service opens it at its next look. */
+async function openInRex(env: Env, deps: ApiDeps, ref: ItemRef): Promise<Response> {
+  const nowDate = deps.now();
+  // Only the Mac service opens the session, so a request for a repo it doesn't serve would wait for nobody.
+  const refused = (await lastLook(env.DB))?.repos.includes(ref.repo) ? null : `The Mac service doesn't serve ${ref.repo}, so it can't open a session there`;
+  if (refused === null) await askRex(env.DB, ref, nowDate.toISOString(), new Date(nowDate.getTime() - DAY_MS).toISOString());
+  // Found by its key, not its record: a PR with no status written has a card too.
+  const card = (await currentView(env, deps)).view.everything.find((c) => c.key === itemKey(ref.repo, ref.n)) ?? null;
+  return refused === null ? json({ card }) : json({ error: refused, card }, 409);
 }
 
 async function status(env: Env, deps: ApiDeps, b: Record<string, unknown>): Promise<Response> {
@@ -402,9 +416,9 @@ export async function handleApi(req: Request, env: Env, who: Caller, deps: ApiDe
   const post = req.method === 'POST';
 
   const OWNER_GET = ['/api/board', '/api/history'];
-  const OWNER_POST = ['/api/answer', '/api/start-again', ...BACKLOG_OWNER_POST];
-  const CLAUDE_GET = ['/api/work', '/api/service-claims', ...BACKLOG_CLAUDE_GET];
-  const CLAUDE_POST = ['/api/status', '/api/ok', '/api/unclaimed', '/api/claim', '/api/unclaim', '/api/gave-up', '/api/session-stopped', '/api/import', ...BACKLOG_CLAUDE_POST];
+  const OWNER_POST = ['/api/answer', '/api/start-again', '/api/open-in-rex', ...BACKLOG_OWNER_POST];
+  const CLAUDE_GET = ['/api/work', '/api/service-claims', '/api/rex-requests', ...BACKLOG_CLAUDE_GET];
+  const CLAUDE_POST = ['/api/status', '/api/ok', '/api/unclaimed', '/api/claim', '/api/unclaim', '/api/gave-up', '/api/session-stopped', '/api/import', '/api/rex-take', '/api/rex-failed', ...BACKLOG_CLAUDE_POST];
   const BACKLOG = [...BACKLOG_OWNER_POST, ...BACKLOG_CLAUDE_GET, ...BACKLOG_CLAUDE_POST];
   const known = [...OWNER_GET, ...OWNER_POST, ...CLAUDE_GET, ...CLAUDE_POST];
   if (!known.includes(path)) return json({ error: 'Not found' }, 404);
@@ -454,6 +468,7 @@ export async function handleApi(req: Request, env: Env, who: Caller, deps: ApiDe
       return json(page);
     }
     if (path === '/api/service-claims') return json(await serviceClaims(env.DB));
+    if (path === '/api/rex-requests') return json(await waitingRex(env.DB, new Date(deps.now().getTime() - REX_REQUEST_EXPIRES_MS).toISOString()));
 
     const b = get ? {} : await readBody(req);
     if (BACKLOG.includes(path)) return json(await handleBacklog(path, env, deps, b, now));
@@ -477,6 +492,12 @@ export async function handleApi(req: Request, env: Env, who: Caller, deps: ApiDe
           return json({ error: e.message, card: await cardFor(env, deps, ref) }, 409);
         }
         return json({ card: await cardFor(env, deps, ref) });
+      }
+      case '/api/open-in-rex': return await openInRex(env, deps, refOf(b));
+      case '/api/rex-take': return json({ taken: await takeRex(env.DB, refOf(b)) });
+      case '/api/rex-failed': {
+        await rexFailed(env.DB, refOf(b), str(b, 'failure'), now);
+        return json({});
       }
       case '/api/status': return await status(env, deps, b);
       case '/api/ok': return json({ record: await confirm(env.DB, refOf(b), now) });

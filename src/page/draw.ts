@@ -18,11 +18,14 @@ export interface CardHandlers {
   startAgain(key: string): void;
   /** Asks for a Mac session to rebase a prepped PR onto its base branch. */
   rebase(key: string): void;
+  /** Asks the Mac service to open a Claude session on the item in Rex. */
+  openInRex(key: string): void;
 }
 
 const START_AGAIN_LABEL = 'Start again on the Mac';
 const CONFIRM_START_AGAIN_LABEL = 'Yes, start again';
 const REBASE_LABEL = 'Rebase on the Mac';
+const REX_LABEL = 'Open in Rex';
 
 /** "HH:MM" in the viewer's own time. */
 export function clock(d: Date): string {
@@ -91,12 +94,31 @@ function header(doc: Document, c: CardView, now: Date): HTMLElement {
   );
 }
 
-function links(doc: Document, c: CardView): HTMLElement | null {
+/** The button that opens a session in Rex or, while a request waits, that it is on its way. */
+function rexLink(doc: Document, c: CardView, h: CardHandlers): HTMLElement | null {
+  if (!c.rex) return null;
+  if (c.rex.waitingSince !== null) return el(doc, 'span', { class: 'rex-waiting', title: 'The Mac service looks about once a minute' }, 'Opening on the Mac…');
+  const button = el(doc, 'button', { type: 'button', class: 'linkish', 'data-role': 'open-in-rex' }, REX_LABEL);
+  button.addEventListener('click', () => h.openInRex(c.key));
+  return button;
+}
+
+/** Shows that the press is on its way to the board, or that it isn't any more. */
+export function showOpening(node: HTMLElement, busy: boolean): void {
+  const b = part(node, 'open-in-rex') as HTMLButtonElement | null;
+  if (!b) return;
+  b.disabled = busy;
+  b.textContent = busy ? 'Sending…' : REX_LABEL;
+}
+
+function links(doc: Document, c: CardView, h: CardHandlers): HTMLElement | null {
   const items: HTMLElement[] = [];
   if (c.links.merge) items.push(link(doc, c.links.merge, 'Merge on GitHub', 'merge'));
   if (c.links.pr && c.kind !== 'pr') items.push(link(doc, c.links.pr, 'PR'));
   if (c.links.issue) items.push(link(doc, c.links.issue, 'Issue'));
   if (c.links.preview) items.push(link(doc, c.links.preview, 'Preview'));
+  const rex = rexLink(doc, c, h);
+  if (rex) items.push(rex);
   return items.length > 0 ? el(doc, 'span', { class: 'links' }, ...items) : null;
 }
 
@@ -255,12 +277,13 @@ export function drawCard(doc: Document, c: CardView, s: FormState, h: CardHandle
   changed.appendChild(reload);
   changed.appendChild(doc.createTextNode(' (loses what you typed)'));
 
-  const linkLine = links(doc, c);
+  const linkLine = links(doc, c, h);
   const node = el(doc, 'article', { class: 'card', 'data-key': c.key },
     header(doc, c, now),
     changed,
     c.boxes.length > 0 ? strip(doc, c) : null,
     c.ask !== '' || linkLine ? el(doc, 'p', { class: 'ask' }, c.ask, linkLine) : null,
+    c.rex?.failure ? el(doc, 'p', { class: 'rex-failed', 'data-role': 'rex-failed' }, `Couldn't open in Rex: ${c.rex.failure}`) : null,
     c.backReason ? el(doc, 'p', { class: 'reopened' }, el(doc, 'strong', {}, 'Reopened: '), c.backReason) : null,
     c.toTest ? el(doc, 'p', { class: 'to-test' }, el(doc, 'strong', {}, 'Testing: '), c.toTest) : null,
     screenshots(doc, c),

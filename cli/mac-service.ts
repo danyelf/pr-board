@@ -1,6 +1,7 @@
 // The always-on service on the Mac. Once a minute it asks the board for the owner's answers that no
 // Claude session has claimed within a grace period, claims them there and starts a fresh Claude
-// session for them in the item's worktree.
+// session for them in the item's worktree. It also opens a Claude session in Rex, the owner's terminal
+// app, for each card the owner pressed "Open in Rex" on.
 //   node cli/mac-service.ts [--config <file>] [--dry-run] [--once]
 // The config file is --config, else $PR_BOARD_SERVICE_CONFIG, else ~/.pr-board/service.json.
 // It keeps no state of its own: what it has claimed is on the board, and the sessions it has running
@@ -15,11 +16,12 @@ import { OWNER_NAME } from '../src/shared/config.ts';
 import { CLAUDE_BOT_KEY, GAVE_UP_ASK, LABEL_IN_PROGRESS, PICKUP_GRACE_MS, SERVICE_GRACE_MS, SERVICE_WORKING_ASK, SESSION_LIMIT_MS, SESSION_SILENCE_MS, STOPPED_ASK } from '../src/shared/names.ts';
 import { CLOSE, PICK_UP, isAsked, isUnderWay, pickupReason, type Pickup, type Proposal, type Skip } from '../src/shared/backlog.ts';
 import { Refused, itemKey, recordNumber, type Found, type WorkRecord } from '../src/shared/work.ts';
+import type { RexAsk } from '../src/shared/rex.ts';
 import { describe } from './answers.ts';
 import { notePrompt, pickupPrompt, proposalPrompt } from './backlog-prompts.ts';
 import { closeComment, pickUp } from './pickup.ts';
 import { BoardError, boardCall, realBoardDeps, where, type BoardDeps } from './board.ts';
-import { OwnerError, gh as realGh, git as realGit, ps as realPs, readFullRef, refString, refuseOwner } from './gh.ts';
+import { OwnerError, gh as realGh, git as realGit, ps as realPs, readFullRef, refString, refuseOwner, run } from './gh.ts';
 import type { Gh, Ref } from './gh.ts';
 import { message } from '../src/shared/helpers.ts';
 import { POLL_MS, backoff } from './poll.ts';
@@ -52,6 +54,8 @@ export interface Config {
   claudeArgs: string[];
   /** The model for the two backlog sessions. */
   backlogModel: string;
+  /** The rex program, which opens sessions in the Rex app. */
+  rex: string;
 }
 
 export interface SpawnOptions { cwd: string; env: NodeJS.ProcessEnv; logPath: string }
@@ -74,6 +78,8 @@ export interface ServiceDeps {
   board: BoardDeps;
   /** Runs ps with these arguments. */
   ps: Gh;
+  /** Runs the program at this path. */
+  run: (program: string) => Gh;
   files: {
     /** Throws when the file can't be read. */
     read: (path: string) => string;
@@ -102,7 +108,10 @@ export interface ServiceDeps {
   err?: (line: string) => void;
 }
 
-const SETTINGS = ['repos', 'graceMinutes', 'maxSessions', 'sessionMinutes', 'silenceMinutes', 'pollSeconds', 'logDir', 'tokenFile', 'claudeTokenFile', 'claude', 'claudeArgs', 'backlogModel'];
+const SETTINGS = ['repos', 'graceMinutes', 'maxSessions', 'sessionMinutes', 'silenceMinutes', 'pollSeconds', 'logDir', 'tokenFile', 'claudeTokenFile', 'claude', 'claudeArgs', 'backlogModel', 'rex'];
+
+/** Where the Rex app keeps its command-line program, in the home directory. */
+const REX_PROGRAM = 'Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex';
 
 /** Reads the service's config file, filling in the defaults. Throws, naming the file, on anything it can't use. */
 export function loadConfig(text: string, home: string, path: string): Config {
@@ -156,6 +165,7 @@ export function loadConfig(text: string, home: string, path: string): Config {
     claude: d.claude === undefined ? join(home, '.local', 'bin', 'claude') : absolute(d.claude, 'claude'),
     claudeArgs: claudeArgs as string[],
     backlogModel,
+    rex: d.rex === undefined ? join(home, REX_PROGRAM) : absolute(d.rex, 'rex'),
   };
 }
 
@@ -244,6 +254,18 @@ function promptFor(ref: Ref, cwd: string, found: Found): string {
     '',
     'Follow the pr-status skill under "Answers from the board", which says what a session started this way must do.',
     'End with pr-status set --state paused, handed-off or parked, never working: once this session ends, nobody is left to carry on.',
+  ].join('\n');
+}
+
+/** What a session the owner opened in Rex is told: the item, any answers it now holds, and to wait. */
+function rexPrompt(ref: Ref, cwd: string, isPr: boolean, claimed: Found | null): string {
+  const name = refString(ref);
+  return [
+    `${OWNER_NAME} pressed "Open in Rex" on PR Board for the ${isPr ? 'PR' : 'issue'} ${name}, and is here in this terminal. This is its worktree, ${cwd}; it may be new, so install dependencies before running anything.`,
+    `Read the ${isPr ? 'PR' : 'issue'} on GitHub and its record on the board (pr-status show ${name}, as the pr-status skill says). Then say in a few lines where it stands and what comes next, and wait for ${OWNER_NAME}. Change nothing before that.`,
+    ...(claimed && claimed.answers.length > 0
+      ? ['', `${OWNER_NAME} had sent these answers, and they are now claimed for this session, so no other session will act on them. Include them in what comes next:`, '', describe(claimed.record, claimed.answers)]
+      : []),
   ].join('\n');
 }
 
@@ -628,6 +650,56 @@ export async function main(argv: string[], deps: ServiceDeps): Promise<number> {
     if (started) previous?.add(name);
   }
 
+  /**
+   * Opens a Claude session on the item in Rex, in the item's worktree. The session claims the item's waiting answers,
+   * so this service starts none beside it for them; if Rex can't open it, the claim is given back. No token goes to Rex,
+   * which saves what it is given: a session in a marked repo signs in as Claude's account by its own start-up hook.
+   */
+  async function openInRex(repo: RepoConfig, ref: Ref, record: WorkRecord | null): Promise<void> {
+    const name = refString(ref);
+    // An item with a card but no record is a PR.
+    const isPr = record === null || record.pr !== null;
+    if (!deps.files.isExecutable(config.rex)) throw new Error(`there is no Rex program at ${config.rex}; set "rex" in the service's config`);
+    const cwd = await worktreeFor(repo, ref, isPr, isPr ? await prBranch(ref) : `issue-${ref.n}`);
+    if (dryRun) {
+      say(name, `would open a session in Rex, in ${cwd}; prompt:\n${indent(rexPrompt(ref, cwd, isPr, null))}`);
+      return;
+    }
+    const claimed = record === null ? null : await boardCall<Found>(deps.board, 'POST', '/api/claim', { ...where(ref), by: 'session' });
+    try {
+      // A Rex session of its own: with several open, Rex can't tell which one a new tab should go to. --interactive
+      // reads the shell's start-up files, so the session has the same programs as a tab the owner opens.
+      await deps.run(config.rex)(['new', `${ref.repo}#${ref.n}`, '--cwd', cwd, '--interactive', '--', config.claude, '--name', name, rexPrompt(ref, cwd, isPr, claimed)]);
+    } catch (e) {
+      const answerIds = claimed?.answers.map((a) => a.id) ?? [];
+      if (answerIds.length > 0) {
+        await boardCall(deps.board, 'POST', '/api/unclaim', { answerIds }).catch((u) => warn(name, failure(u, 'give its answers back on the board')));
+      }
+      // Without the command it ran, which holds the whole prompt.
+      throw new Error(message(e).split(' failed: ').at(-1));
+    }
+    say(name, `opened a session in Rex, in ${cwd}.`);
+  }
+
+  /** Opens the sessions the owner asked for in Rex. One that can't be opened goes back on its card with why. */
+  async function serveRex(live: Map<string, Running>): Promise<void> {
+    for (const a of await boardCall<RexAsk[]>(deps.board, 'GET', '/api/rex-requests')) {
+      const ref = (a.record && refOf(a.record)) ?? refIn(a.repo, a.number);
+      const name = refString(ref);
+      // Taken first, so a request is never acted on twice.
+      if (!dryRun && !(await boardCall<{ taken: boolean }>(deps.board, 'POST', '/api/rex-take', { repo: a.repo, number: a.number })).taken) continue;
+      try {
+        const repo = repoConfig(a.repo);
+        if (!repo) throw new Error(`the Mac service doesn't serve ${a.repo}`);
+        if (live.has(name) || (a.record && runningFor(a.record, live))) throw new Error('a Mac session is already working on it in the same worktree. Try again when it has finished.');
+        await openInRex(repo, ref, a.record);
+      } catch (e) {
+        warn(name, `couldn't open a session in Rex: ${message(e)}`);
+        if (!dryRun) await boardCall(deps.board, 'POST', '/api/rex-failed', { repo: a.repo, number: a.number, failure: ghWhy(e) });
+      }
+    }
+  }
+
   /** Starts sessions for the answers the board says nobody claimed within the grace period. Returns how many items had some. */
   async function serveWaiting(live: Map<string, Running>): Promise<number> {
     const waiting = await boardCall<Found[]>(deps.board, 'POST', '/api/unclaimed', { olderThanMs: config.graceMs });
@@ -983,6 +1055,13 @@ export async function main(argv: string[], deps: ServiceDeps): Promise<number> {
       previous = new Set(live.keys());
       stopQuietOrLong(live);
       try {
+        // Before the waiting answers, which a session in Rex takes with it.
+        await serveRex(live);
+      } catch (e) {
+        failed = true;
+        err(lookFailure(e, 'serve the requests to open a session in Rex'));
+      }
+      try {
         ripe = await serveWaiting(live);
       } catch (e) {
         failed = true;
@@ -1048,6 +1127,7 @@ if (import.meta.main) {
     git: realGit,
     board: realBoardDeps(),
     ps: realPs,
+    run,
     files: {
       read: (p) => readFileSync(p, 'utf8'),
       isDirectory: (p) => { try { return statSync(p).isDirectory(); } catch { return false; } },

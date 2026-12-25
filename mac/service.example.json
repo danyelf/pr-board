@@ -13,5 +13,6 @@
   "claudeTokenFile": null,
   "claude": "~/.local/bin/claude",
   "claudeArgs": [],
-  "backlogModel": "sonnet"
+  "backlogModel": "sonnet",
+  "rex": "~/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex"
 }

@@ -12,6 +12,7 @@ const CONFIG_PATH = `${HOME}/.pr-board/service.json`;
 const TOKEN_PATH = `${HOME}/.config/claude-github/token`;
 const BOARD_TOKEN_PATH = `${HOME}/.config/pr-board/access-token.json`;
 const CLAUDE = `${HOME}/.local/bin/claude`;
+const REX = `${HOME}/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex`;
 const POLL = 60_000;
 const MIN = 60_000;
 const START = Date.parse('2026-11-08T10:30:00.000Z');
@@ -61,6 +62,8 @@ class Board {
   nextId = 100;
   proposals: Proposal[] = [];
   pickups: Pickup[] = [];
+  /** The owner's requests to open a session in Rex. */
+  rex: { repo: string; number: number; failure: string | null }[] = [];
   /** What a proposal claim tells the session to leave out. */
   skip: Skip[] = [];
   looks: { running: number; max: number; repos: string[] }[] = [];
@@ -183,6 +186,15 @@ class Board {
       r.ask = STOPPED_ASK;
       return answer({ handedBack: true });
     }
+    if (method === 'GET' && url.pathname === '/api/rex-requests') {
+      return reply(200, this.rex.filter((r) => r.failure === null).map(({ repo, number }) => ({ repo, number, record: this.find(repo, number) ?? null })));
+    }
+    if (method === 'POST' && url.pathname === '/api/rex-take') {
+      const at = this.rex.findIndex((r) => r.repo === body!.repo && r.number === body!.number && r.failure === null);
+      if (at >= 0) this.rex.splice(at, 1);
+      return answer({ taken: at >= 0 });
+    }
+    if (method === 'POST' && url.pathname === '/api/rex-failed') { this.rex.push(body as never); return answer({}); }
     if (method === 'GET' && url.pathname === '/api/service-claims') return reply(200, this.claimsByService());
     if (method === 'GET' && url.pathname === '/api/backlog-work') {
       const pickups = this.pickups.filter((u) => u.doneAt === null);
@@ -254,7 +266,10 @@ class World {
   spawnError: Error | null = null;
   files = new Map<string, string>([[TOKEN_PATH, 'tok-123\n'], [BOARD_TOKEN_PATH, JSON.stringify({ clientId: 'id', clientSecret: 'secret' })]]);
   dirs = new Set<string>([`${HOME}/code/x`, `${HOME}/code/y`]);
-  executables = new Set<string>([CLAUDE]);
+  executables = new Set<string>([CLAUDE, REX]);
+  /** Commands run with Rex, and what the next one fails with. */
+  rexCalls: string[][] = [];
+  rexError: string | null = null;
   marked = new Set<string>([`${HOME}/code/x`, `${HOME}/code/y`]);
   /** Worktrees by clone: branch → path. */
   worktrees = new Map<string, Map<string, string>>([[`${HOME}/code/x`, new Map([['main', `${HOME}/code/x`]])], [`${HOME}/code/y`, new Map([['main', `${HOME}/code/y`]])]]);
@@ -353,6 +368,13 @@ class World {
     throw new Error(`unexpected gh call: ${line}`);
   };
 
+  run = (program: string): Gh => async (args) => {
+    if (program !== REX) throw new Error(`unexpected program: ${program}`);
+    this.rexCalls.push(args);
+    if (this.rexError) throw new Error(`${program} ${args.join(' ')} failed: ${this.rexError}`);
+    return '';
+  };
+
   git: Gh = async (args) => {
     this.gitCalls.push(args.join(' '));
     this.events.push(`git ${args.slice(2).join(' ')}`);
@@ -405,6 +427,7 @@ async function run(world: World, argv: string[], onSleep: (count: number, ms: nu
     gh: world.gh,
     git: world.git,
     board: { fetch: boardFetch, readFile, env: {}, home: HOME },
+    run: world.run,
     ps: async (args) => {
       if (args.join(' ') !== '-axww -o pid=,etime=,args=') throw new Error(`unexpected ps call: ${args.join(' ')}`);
       return world.ps();
@@ -459,7 +482,7 @@ describe('loadConfig', () => {
     expect(c).toEqual({
       repos: [{ owner: 'acme', repo: 'x', clone: `${HOME}/code/x` }],
       graceMs: 5 * MIN, maxSessions: 4, sessionMs: 4 * 60 * MIN, silenceMs: 30 * MIN, pollMs: POLL,
-      logDir: `${HOME}/.pr-board/logs`, tokenFile: TOKEN_PATH, claudeTokenFile: null, claude: CLAUDE, claudeArgs: [], backlogModel: 'sonnet',
+      logDir: `${HOME}/.pr-board/logs`, tokenFile: TOKEN_PATH, claudeTokenFile: null, claude: CLAUDE, claudeArgs: [], backlogModel: 'sonnet', rex: REX,
     });
   });
 
@@ -1531,5 +1554,85 @@ describe('runningSessions and the backlog', () => {
       `  103 01:00 ${CLAUDE} --name acme backlog -p nope`,
     ].join('\n');
     expect([...runningSessions(ps, CLAUDE).keys()]).toEqual(['acme/x#25', 'acme/x backlog']);
+  });
+});
+
+describe('opening a session in Rex', () => {
+  /** A PR with its worktree in place, and the owner's press on its card. */
+  function asked(): World {
+    const w = new World();
+    w.config();
+    w.item('acme/x#5');
+    w.worktree(`${HOME}/code/x`, 'feature-a', '/wt/feature-a');
+    w.board.rex.push({ repo: 'acme/x', number: 5, failure: null });
+    return w;
+  }
+
+  it('opens one Rex session in the item’s worktree with an interactive claude, and once only', async () => {
+    const w = asked();
+    const r = await run(w, []);
+    expect(w.rexCalls).toHaveLength(1);
+    const args = w.rexCalls[0]!;
+    expect(args.slice(0, -1)).toEqual(['new', 'x#5', '--cwd', '/wt/feature-a', '--interactive', '--', CLAUDE, '--name', 'acme/x#5']);
+    expect(args.at(-1)).toContain('pressed "Open in Rex" on PR Board for the PR acme/x#5');
+    expect(args.join(' ')).not.toContain('tok-123');
+    expect(w.board.rex).toEqual([]);
+    expect(w.started).toEqual([]);
+    expect(r.out).toContain('acme/x#5: opened a session in Rex, in /wt/feature-a.');
+  });
+
+  it('takes the waiting answers with it, so no background session starts for them', async () => {
+    const w = asked();
+    const id = w.answer('acme/x#5', 6);
+    await run(w, []);
+    expect(w.board.answer(id).claimedBy).toBe('session');
+    expect(w.rexCalls[0]!.at(-1)).toContain('1. Colour? → change');
+    expect(w.started).toEqual([]);
+  });
+
+  it('gives the answers back and says why on the card when Rex fails, without the prompt', async () => {
+    const w = asked();
+    const id = w.answer('acme/x#5', 1);
+    w.rexError = 'cannot reach the server';
+    await run(w, ['--once']);
+    expect(w.board.answer(id).claimedAt).toBeNull();
+    expect(w.board.of('acme/x#5').state).toBe('paused');
+    expect(w.board.rex).toEqual([{ repo: 'acme/x', number: 5, failure: 'cannot reach the server' }]);
+  });
+
+  it('opens nothing beside a session of its own on the same item', async () => {
+    const w = asked();
+    w.earlier.push({ pid: 9, name: 'acme/x#5 answers', startedAt: w.now - MIN });
+    await run(w, ['--once']);
+    expect(w.rexCalls).toEqual([]);
+    expect(w.board.rex[0]!.failure).toContain('a Mac session is already working on it');
+  });
+
+  it('gives an issue a worktree of its own, and opens a PR that has no record', async () => {
+    const w = new World();
+    w.config();
+    w.item('acme/x#8', 'issue');
+    w.items.set('acme/y#9', { branch: 'fix', headRepo: 'acme/y' });
+    w.board.rex.push({ repo: 'acme/x', number: 8, failure: null }, { repo: 'acme/y', number: 9, failure: null });
+    await run(w, ['--once']);
+    expect(w.rexCalls.map((a) => a[3])).toEqual([`${HOME}/code/x/.claude/worktrees/issue-8`, `${HOME}/code/y/.claude/worktrees/fix`]);
+    expect(w.claims().map((c) => c.body)).toEqual([{ repo: 'acme/x', number: 8, by: 'session' }]);
+  });
+
+  it('says on the card when Rex isn’t installed or the repo isn’t served', async () => {
+    const w = asked();
+    w.executables.delete(REX);
+    w.board.rex.push({ repo: 'acme/z', number: 1, failure: null });
+    await run(w, ['--once']);
+    expect(w.board.rex.map((r) => r.failure)).toEqual([expect.stringContaining('no Rex program at'), "the Mac service doesn't serve acme/z"]);
+  });
+
+  it('with --dry-run, takes nothing and opens nothing', async () => {
+    const w = asked();
+    const r = await run(w, ['--once', '--dry-run']);
+    expect(r.out).toContain('acme/x#5: would open a session in Rex, in /wt/feature-a');
+    expect(w.rexCalls).toEqual([]);
+    expect(w.board.rex).toHaveLength(1);
+    expect(w.claims()).toEqual([]);
   });
 });

@@ -27,7 +27,8 @@ export async function currentRepo(gh: Gh, cwd?: string): Promise<{ owner: string
   return { owner, repo };
 }
 
-function run(command: string): Gh {
+/** Runs `command`, giving its output, or failing with what it wrote to stderr after "failed: ". */
+export function run(command: string): Gh {
   return (args, opts) =>
     new Promise((resolve, reject) => {
       execFile(command, args, { cwd: opts?.cwd, env: opts?.env, maxBuffer: 64 * 1024 * 1024 }, (error, stdout, stderr) => {
