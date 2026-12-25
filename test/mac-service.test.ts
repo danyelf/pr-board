@@ -1628,6 +1628,14 @@ describe('opening a session in Rex', () => {
     expect(w.board.rex[0]!.failure).toBe('it is already open in Rex.');
   });
 
+  it('opens no second one for a PR whose session was opened while it was still an issue', async () => {
+    const w = asked();
+    w.board.of('acme/x#5').issue = 4;
+    await run(w, ['--once'], undefined, { ps: async () => `  808 00:10 ${CLAUDE} --name acme/x#4 Sam pressed "Open in Rex" on PR Board` });
+    expect(w.rexCalls).toEqual([]);
+    expect(w.board.rex[0]!.failure).toBe('it is already open in Rex.');
+  });
+
   it('tells the session to watch for answers, so none is started beside it', async () => {
     const w = asked();
     await run(w, ['--once']);
@@ -1651,6 +1659,8 @@ describe('opening a session in Rex', () => {
     await run(w, ['--once']);
     expect(w.rexCalls.map((a) => a[3])).toEqual([`${HOME}/code/x/.claude/worktrees/issue-8`, `${HOME}/code/y/.claude/worktrees/fix`]);
     expect(w.claims().map((c) => c.body)).toEqual([{ repo: 'acme/x', number: 8, by: 'session' }]);
+    // Without a record there are no answers to watch for.
+    expect(w.rexCalls.map((a) => a.at(-1)!.includes('watcher'))).toEqual([true, false]);
   });
 
   it('says on the card when Rex isn’t installed or the repo isn’t served', async () => {

@@ -184,24 +184,29 @@ function elapsedMs(etime: string): number | null {
   return (((Number(days) * 24 + Number(hours)) * 60 + Number(mins)) * 60 + Number(secs)) * 1000;
 }
 
+/** The processes running `claude --name …` in `ps -axww -o pid=,etime=,args=`, with what follows `--name`. */
+function namedSessions(psOutput: string, claude: string): { pid: number; etime: string; rest: string }[] {
+  const start = `${claude} --name `;
+  return psOutput.split('\n').flatMap((line) => {
+    const m = /^\s*(\d+)\s+(\S+)\s+(.*)$/.exec(line);
+    return m && m[3]!.startsWith(start) ? [{ pid: Number(m[1]), etime: m[2]!, rest: m[3]!.slice(start.length) }] : [];
+  });
+}
+
 /**
- * This service's sessions in `ps -axww -o pid=,etime=,args=`: the processes running `claude` with
+ * This service's sessions in the `ps` output: the processes running `claude` with
  * `--name "<owner/repo#N> answers"` or `"<owner/repo#N> pick-up"` first, by item, and those with
  * `--name "<owner/repo> backlog"`, by that name. Each with the `--session-id` that follows the name, if any.
  */
 export function runningSessions(psOutput: string, claude: string): Map<string, Running> {
   const found = new Map<string, Running>();
-  const start = `${claude} --name `;
   const id = '(?: --session-id ([0-9a-f-]{36}))? -p(?: |$)';
-  for (const line of psOutput.split('\n')) {
-    const m = /^\s*(\d+)\s+(\S+)\s+(.*)$/.exec(line);
-    if (!m || !m[3]!.startsWith(start)) continue;
-    const rest = m[3]!.slice(start.length);
+  for (const { pid, etime, rest } of namedSessions(psOutput, claude)) {
     const item = new RegExp(`^(\\S+#\\d+) (?:answers|pick-up)${id}`).exec(rest);
     const backlog = new RegExp(`^([^\\s#/]+/[^\\s#/]+) backlog${id}`).exec(rest);
     const key = item ? item[1]! : backlog ? backlogKey(backlog[1]!) : null;
-    const elapsed = elapsedMs(m[2]!);
-    if (key && elapsed !== null) found.set(key, { pid: Number(m[1]), elapsedMs: elapsed, sessionId: (item ?? backlog)![2] ?? null });
+    const elapsed = elapsedMs(etime);
+    if (key && elapsed !== null) found.set(key, { pid, elapsedMs: elapsed, sessionId: (item ?? backlog)![2] ?? null });
   }
   return found;
 }
@@ -211,11 +216,9 @@ const REX_PROMPT_START = `${OWNER_NAME} pressed "Open in Rex"`;
 
 /** The items with a session opened in Rex still running, from the same `ps` output. */
 export function openInRexNow(psOutput: string, claude: string): Set<string> {
-  const start = `${claude} --name `;
-  return new Set(psOutput.split('\n').flatMap((line) => {
-    const args = /^\s*\d+\s+\S+\s+(.*)$/.exec(line)?.[1] ?? '';
-    const [name = '', ...rest] = args.startsWith(start) ? args.slice(start.length).split(' ') : [];
-    return rest.join(' ').startsWith(REX_PROMPT_START) ? [name] : [];
+  return new Set(namedSessions(psOutput, claude).flatMap(({ rest }) => {
+    const name = rest.split(' ', 1)[0]!;
+    return rest.startsWith(`${name} ${REX_PROMPT_START}`) ? [name] : [];
   }));
 }
 
@@ -271,12 +274,13 @@ function promptFor(ref: Ref, cwd: string, found: Found): string {
 }
 
 /** What a session the owner opened in Rex is told: the item, any answers it now holds, and to wait. */
-function rexPrompt(ref: Ref, cwd: string, isPr: boolean, claimed: Found | null): string {
+function rexPrompt(ref: Ref, cwd: string, isPr: boolean, hasRecord: boolean, claimed: Found | null): string {
   const name = refString(ref);
   return [
     `${REX_PROMPT_START} on PR Board for the ${isPr ? 'PR' : 'issue'} ${name}, and is here in this terminal. This is its worktree, ${cwd}; it may be new, so install dependencies before running anything.`,
     `Read the ${isPr ? 'PR' : 'issue'} on GitHub and its record on the board (pr-status show ${name}, as the pr-status skill says). Then say in a few lines where it stands and what comes next, and wait for ${OWNER_NAME}. Change nothing before that.`,
-    `First of all, start the pr-status skill's watcher for ${name} in the background, so what ${OWNER_NAME} sends from the board comes to this session and not to a second one in the same worktree.`,
+    // With no record there is nothing to answer, and the watcher would end at once.
+    ...(hasRecord ? [`First of all, start the pr-status skill's watcher for ${name} in the background, so what ${OWNER_NAME} sends from the board comes to this session and not to a second one in the same worktree.`] : []),
     ...(claimed && claimed.answers.length > 0
       ? ['', `${OWNER_NAME} had sent these answers, and they are now claimed for this session, so no other session will act on them. Include them in what comes next:`, '', describe(claimed.record, claimed.answers)]
       : []),
@@ -393,8 +397,8 @@ export async function main(argv: string[], deps: ServiceDeps): Promise<number> {
 
   const logHint = (ref: Ref) => `Its output is the newest ${ref.owner}-${ref.repo}-${ref.n}-*.log in ${config.logDir}; the service's own log says why it stopped (grep it for ${refString(ref)}).`;
 
-  /** Whether a session of this service is running for the record, under its PR or its issue. */
-  const runningFor = (record: WorkRecord, live: Map<string, Running>): boolean =>
+  /** Whether one of these sessions is for the record, under its PR or its issue. */
+  const runningFor = (record: WorkRecord, live: { has(name: string): boolean }): boolean =>
     [record.pr, record.issue].some((n) => n !== null && live.has(itemKey(record.repo, n)));
 
   /**
@@ -677,14 +681,14 @@ export async function main(argv: string[], deps: ServiceDeps): Promise<number> {
     if (unmarked) throw new Error(unmarked);
     const cwd = await worktreeFor(repo, ref, isPr);
     if (dryRun) {
-      say(name, `would open a session in Rex, in ${cwd}; prompt:\n${indent(rexPrompt(ref, cwd, isPr, null))}`);
+      say(name, `would open a session in Rex, in ${cwd}; prompt:\n${indent(rexPrompt(ref, cwd, isPr, record !== null, null))}`);
       return;
     }
     const claimed = record === null ? null : await boardCall<Found>(deps.board, 'POST', '/api/claim', { ...where(ref), by: 'session' });
     try {
       // A Rex session of its own: with several open, Rex can't tell which one a new tab should go to. --interactive
       // reads the shell's start-up files, so the session has the same programs as a tab the owner opens.
-      await deps.run(config.rex)(['new', `${ref.repo}#${ref.n}`, '--cwd', cwd, '--interactive', '--', config.claude, '--name', name, rexPrompt(ref, cwd, isPr, claimed)]);
+      await deps.run(config.rex)(['new', `${ref.repo}#${ref.n}`, '--cwd', cwd, '--interactive', '--', config.claude, '--name', name, rexPrompt(ref, cwd, isPr, record !== null, claimed)]);
     } catch (e) {
       const answerIds = claimed?.answers.map((a) => a.id) ?? [];
       let kept = '';
@@ -711,7 +715,7 @@ export async function main(argv: string[], deps: ServiceDeps): Promise<number> {
         const repo = repoConfig(a.repo);
         if (!repo) throw new Error(`the Mac service doesn't serve ${a.repo}`);
         if (live.has(name) || (a.record && runningFor(a.record, live))) throw new Error('a Mac session is already working on it in the same worktree. Try again when it has finished.');
-        if (inRex.has(name)) throw new Error('it is already open in Rex.');
+        if (inRex.has(name) || (a.record && runningFor(a.record, inRex))) throw new Error('it is already open in Rex.');
         await openInRex(repo, ref, a.record);
         inRex.add(name);
       } catch (e) {
