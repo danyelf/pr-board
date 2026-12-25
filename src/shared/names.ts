@@ -53,6 +53,9 @@ export const WORKING_GOES_SILENT_MS = 2 * 60 * 60 * 1000;
 /** How long the Mac service waits before starting a session for an answer. It must stay below PICKUP_GRACE_MS. */
 export const SERVICE_GRACE_MS = 5 * 60 * 1000;
 
+/** How long a request to open a session in Rex waits for the Mac service, so a Mac waking from sleep doesn't open old ones. */
+export const REX_REQUEST_EXPIRES_MS = 60 * 60 * 1000;
+
 /** The git config key that marks a repo whose sessions act as Claude's own GitHub account. */
 export const CLAUDE_BOT_KEY = 'claude.bot';
 

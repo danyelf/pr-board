@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { Facts } from '../src/shared/facts.ts';
+import { REX_EXPIRED } from '../src/shared/rex.ts';
 import type { Env } from '../src/worker/access.ts';
 import { handleApi, type ApiDeps } from '../src/worker/api.ts';
 import { GitHubRefused } from '../src/worker/github.ts';
@@ -760,5 +761,69 @@ describe('the API', () => {
       assert.equal(await findWork(h.db, { repo: 'o/r', n: 12 }), null);
       assert.equal(await findWork(h.db, { repo: 'o/r', n: 13 }), null);
     });
+  });
+});
+
+describe('opening a session in Rex', () => {
+  let h: Harness;
+  const ITEM = { repo: 'o/r', number: 5 };
+  const press = () => call(h, 'owner', 'POST', '/api/open-in-rex', ITEM);
+  const waitingAsks = async () => (await (await call(h, 'claude', 'GET', '/api/rex-requests')).json()) as { number: number; record: { pr: number } | null }[];
+  const cardNow = async () => ((await (await call(h, 'owner', 'GET', '/api/board')).json()) as { everything: { rex: unknown }[] }).everything[0]!;
+  const later = (minutes: number) => { h.at = new Date(NOW.getTime() + minutes * 60_000); };
+  beforeEach(async () => {
+    h = harness();
+    await seedPaused(h);
+    await call(h, 'claude', 'POST', '/api/service-look', { running: 0, max: 4, repos: ['o/r'] });
+  });
+
+  it('keeps the press for the service, which can take it once', async () => {
+    expect((await cardNow()).rex).toEqual({ waitingSince: null, failure: null });
+    const res = await press();
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as { card: { rex: unknown } }).card.rex).toEqual({ waitingSince: NOW_ISO, failure: null });
+    expect(await waitingAsks()).toMatchObject([{ number: 5, record: { pr: 5 } }]);
+    const take = async () => (await call(h, 'claude', 'POST', '/api/rex-take', ITEM)).json();
+    expect(await take()).toEqual({ taken: true });
+    expect(await take()).toEqual({ taken: false });
+    expect((await cardNow()).rex).toEqual({ waitingSince: null, failure: null });
+  });
+
+  it('shows why it failed until the next press, and keeps a press made meanwhile', async () => {
+    const failed = () => call(h, 'claude', 'POST', '/api/rex-failed', { ...ITEM, failure: 'no Rex' });
+    await failed();
+    expect((await cardNow()).rex).toEqual({ waitingSince: null, failure: 'no Rex' });
+    expect(await waitingAsks()).toEqual([]);
+    await press();
+    await failed();
+    expect((await cardNow()).rex).toEqual({ waitingSince: NOW_ISO, failure: null });
+  });
+
+  it('drops a request nobody took within an hour, says so, and forgets it after a day', async () => {
+    await press();
+    later(61);
+    expect(await waitingAsks()).toEqual([]);
+    expect((await cardNow()).rex).toMatchObject({ waitingSince: null, failure: REX_EXPIRED });
+    later(24 * 60 + 1);
+    expect((await cardNow()).rex).toEqual({ waitingSince: null, failure: null });
+  });
+
+  it('works on a PR with no status, whose card has no record', async () => {
+    h.items = [facts({ number: 5 }), facts({ number: 6 })];
+    const res = await call(h, 'owner', 'POST', '/api/open-in-rex', { repo: 'o/r', number: 6 });
+    expect(await res.json()).toMatchObject({ card: { key: 'o/r#6', version: null, rex: { waitingSince: NOW_ISO } } });
+    expect(await waitingAsks()).toEqual([{ repo: 'o/r', number: 6, record: null }]);
+  });
+
+  it('is refused, and not offered, for a repo the Mac service doesn’t serve', async () => {
+    await call(h, 'claude', 'POST', '/api/service-look', { running: 0, max: 4, repos: ['o/other'] });
+    expect((await press()).status).toBe(409);
+    expect(await waitingAsks()).toEqual([]);
+    expect((await cardNow()).rex).toBeNull();
+  });
+
+  it('is for the owner to ask and for Claude to take', async () => {
+    expect((await call(h, 'claude', 'POST', '/api/open-in-rex', ITEM)).status).toBe(403);
+    expect((await call(h, 'owner', 'POST', '/api/rex-take', ITEM)).status).toBe(403);
   });
 });
