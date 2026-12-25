@@ -1,5 +1,5 @@
 // The owner's requests to open a session in Rex, one per item at most.
-import type { RexAsk, RexRequest } from '../shared/rex.ts';
+import { REX_REQUEST_KEPT_MS, isWaiting, type RexAsk, type RexRequest } from '../shared/rex.ts';
 import { findWork, type Db, type ItemRef } from './store.ts';
 
 /** Every request kept, waiting or failed. */
@@ -8,17 +8,17 @@ export async function rexRequests(db: Db): Promise<RexRequest[]> {
   return results.map((r) => ({ repo: r.repo, number: r.number, askedAt: r.asked_at, failure: r.failure }));
 }
 
-/** Records the owner's press, in place of an earlier one for the item, and drops the ones asked before `dropBefore`. */
-export async function askRex(db: Db, ref: ItemRef, now: string, dropBefore: string): Promise<void> {
+/** Records the owner's press, in place of an earlier one for the item, and drops the ones too old to keep. */
+export async function askRex(db: Db, ref: ItemRef, now: Date): Promise<void> {
   await db.batch([
-    db.prepare('DELETE FROM rex_request WHERE asked_at < ?').bind(dropBefore),
-    db.prepare('INSERT OR REPLACE INTO rex_request (repo, number, asked_at, failure) VALUES (?, ?, ?, NULL)').bind(ref.repo, ref.n, now),
+    db.prepare('DELETE FROM rex_request WHERE asked_at < ?').bind(new Date(now.getTime() - REX_REQUEST_KEPT_MS).toISOString()),
+    db.prepare('INSERT OR REPLACE INTO rex_request (repo, number, asked_at, failure) VALUES (?, ?, ?, NULL)').bind(ref.repo, ref.n, now.toISOString()),
   ]);
 }
 
-/** The requests asked since `after` that wait for the Mac service, oldest first. */
-export async function waitingRex(db: Db, after: string): Promise<RexAsk[]> {
-  const waiting = (await rexRequests(db)).filter((r) => r.failure === null && r.askedAt > after).sort((a, b) => a.askedAt.localeCompare(b.askedAt));
+/** The requests that wait for the Mac service, oldest first. */
+export async function waitingRex(db: Db, now: Date): Promise<RexAsk[]> {
+  const waiting = (await rexRequests(db)).filter((r) => isWaiting(r, now)).sort((a, b) => a.askedAt.localeCompare(b.askedAt));
   const out: RexAsk[] = [];
   for (const r of waiting) out.push({ repo: r.repo, number: r.number, record: await findWork(db, { repo: r.repo, n: r.number }) });
   return out;

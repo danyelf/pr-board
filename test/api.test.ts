@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { Facts } from '../src/shared/facts.ts';
+import { REX_EXPIRED } from '../src/shared/rex.ts';
 import type { Env } from '../src/worker/access.ts';
 import { handleApi, type ApiDeps } from '../src/worker/api.ts';
 import { GitHubRefused } from '../src/worker/github.ts';
@@ -802,7 +803,7 @@ describe('opening a session in Rex', () => {
     await press();
     later(61);
     expect(await waitingAsks()).toEqual([]);
-    expect((await cardNow()).rex).toMatchObject({ waitingSince: null, failure: expect.stringContaining('within an hour') });
+    expect((await cardNow()).rex).toMatchObject({ waitingSince: null, failure: REX_EXPIRED });
     later(24 * 60 + 1);
     expect((await cardNow()).rex).toEqual({ waitingSince: null, failure: null });
   });

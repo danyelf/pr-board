@@ -21,7 +21,7 @@ import { describe } from './answers.ts';
 import { notePrompt, pickupPrompt, proposalPrompt } from './backlog-prompts.ts';
 import { closeComment, pickUp } from './pickup.ts';
 import { BoardError, boardCall, realBoardDeps, where, type BoardDeps } from './board.ts';
-import { OwnerError, gh as realGh, git as realGit, ps as realPs, readFullRef, refString, refuseOwner, run } from './gh.ts';
+import { OwnerError, gh as realGh, git as realGit, ps as realPs, readFullRef, refString, refuseOwner, run, whyFailed } from './gh.ts';
 import type { Gh, Ref } from './gh.ts';
 import { message } from '../src/shared/helpers.ts';
 import { POLL_MS, backoff } from './poll.ts';
@@ -206,6 +206,19 @@ export function runningSessions(psOutput: string, claude: string): Map<string, R
   return found;
 }
 
+/** How the prompt of a session opened in Rex begins, which is how the process list tells it apart. */
+const REX_PROMPT_START = `${OWNER_NAME} pressed "Open in Rex"`;
+
+/** The items with a session opened in Rex still running, from the same `ps` output. */
+export function openInRexNow(psOutput: string, claude: string): Set<string> {
+  const start = `${claude} --name `;
+  return new Set(psOutput.split('\n').flatMap((line) => {
+    const args = /^\s*\d+\s+\S+\s+(.*)$/.exec(line)?.[1] ?? '';
+    const [name = '', ...rest] = args.startsWith(start) ? args.slice(start.length).split(' ') : [];
+    return rest.join(' ').startsWith(REX_PROMPT_START) ? [name] : [];
+  }));
+}
+
 /** The worktree a transcript's session ran in: the `cwd` of its last entry that has one. Null when none does. */
 export function transcriptCwd(text: string): string | null {
   for (const line of text.trimEnd().split('\n').reverse()) {
@@ -261,8 +274,9 @@ function promptFor(ref: Ref, cwd: string, found: Found): string {
 function rexPrompt(ref: Ref, cwd: string, isPr: boolean, claimed: Found | null): string {
   const name = refString(ref);
   return [
-    `${OWNER_NAME} pressed "Open in Rex" on PR Board for the ${isPr ? 'PR' : 'issue'} ${name}, and is here in this terminal. This is its worktree, ${cwd}; it may be new, so install dependencies before running anything.`,
+    `${REX_PROMPT_START} on PR Board for the ${isPr ? 'PR' : 'issue'} ${name}, and is here in this terminal. This is its worktree, ${cwd}; it may be new, so install dependencies before running anything.`,
     `Read the ${isPr ? 'PR' : 'issue'} on GitHub and its record on the board (pr-status show ${name}, as the pr-status skill says). Then say in a few lines where it stands and what comes next, and wait for ${OWNER_NAME}. Change nothing before that.`,
+    `First of all, start the pr-status skill's watcher for ${name} in the background, so what ${OWNER_NAME} sends from the board comes to this session and not to a second one in the same worktree.`,
     ...(claimed && claimed.answers.length > 0
       ? ['', `${OWNER_NAME} had sent these answers, and they are now claimed for this session, so no other session will act on them. Include them in what comes next:`, '', describe(claimed.record, claimed.answers)]
       : []),
@@ -360,8 +374,6 @@ export async function main(argv: string[], deps: ServiceDeps): Promise<number> {
     backlogSaid.set(key, line);
     say(ref, line);
   };
-  /** What a failed gh call says, without the command it ran. */
-  const ghWhy = (e: unknown) => message(e).replace(/^gh [\s\S]*? failed: /, '');
 
   /** A failure as a log line says it: the board's own ⚠️ words, or what went wrong and while doing what. */
   const failure = (e: unknown, doing: string): string => (e instanceof BoardError ? `${e.message} (${doing})` : `couldn't ${doing}: ${message(e)}`);
@@ -550,7 +562,9 @@ export async function main(argv: string[], deps: ServiceDeps): Promise<number> {
     return branch;
   }
 
-  async function worktreeFor(repo: RepoConfig, ref: Ref, isPr: boolean, branch: string): Promise<string> {
+  /** The item's worktree, made if there is none: on the PR's branch, or on the issue's own. */
+  async function worktreeFor(repo: RepoConfig, ref: Ref, isPr: boolean): Promise<string> {
+    const branch = isPr ? await prBranch(ref) : `issue-${ref.n}`;
     const found = worktreeOn(await deps.git(['-C', repo.clone, 'worktree', 'list', '--porcelain']), branch);
     if (found) {
       if (!deps.files.isDirectory(found)) throw new Error(`the worktree ${found} for ${branch} isn't a directory`);
@@ -621,8 +635,7 @@ export async function main(argv: string[], deps: ServiceDeps): Promise<number> {
     const isPr = waiting.record.pr !== null;
     const env = await sessionEnv(repo, name);
     if (!env) return;
-    const branch = isPr ? await prBranch(ref) : `issue-${ref.n}`;
-    const cwd = await worktreeFor(repo, ref, isPr, branch);
+    const cwd = await worktreeFor(repo, ref, isPr);
     const logPath = logPathFor(`${ref.owner}-${ref.repo}-${ref.n}`);
     if (dryRun) {
       planned++;
@@ -660,7 +673,9 @@ export async function main(argv: string[], deps: ServiceDeps): Promise<number> {
     // An item with a card but no record is a PR.
     const isPr = record === null || record.pr !== null;
     if (!deps.files.isExecutable(config.rex)) throw new Error(`there is no Rex program at ${config.rex}; set "rex" in the service's config`);
-    const cwd = await worktreeFor(repo, ref, isPr, isPr ? await prBranch(ref) : `issue-${ref.n}`);
+    const unmarked = await markProblem(repo);
+    if (unmarked) throw new Error(unmarked);
+    const cwd = await worktreeFor(repo, ref, isPr);
     if (dryRun) {
       say(name, `would open a session in Rex, in ${cwd}; prompt:\n${indent(rexPrompt(ref, cwd, isPr, null))}`);
       return;
@@ -672,17 +687,21 @@ export async function main(argv: string[], deps: ServiceDeps): Promise<number> {
       await deps.run(config.rex)(['new', `${ref.repo}#${ref.n}`, '--cwd', cwd, '--interactive', '--', config.claude, '--name', name, rexPrompt(ref, cwd, isPr, claimed)]);
     } catch (e) {
       const answerIds = claimed?.answers.map((a) => a.id) ?? [];
+      let kept = '';
       if (answerIds.length > 0) {
-        await boardCall(deps.board, 'POST', '/api/unclaim', { answerIds }).catch((u) => warn(name, failure(u, 'give its answers back on the board')));
+        await boardCall(deps.board, 'POST', '/api/unclaim', { answerIds }).catch((u) => {
+          warn(name, failure(u, 'give its answers back on the board'));
+          kept = ' (Your answers are still marked as picked up, but no session has them: press Start again when the card offers it.)';
+        });
       }
       // Without the command it ran, which holds the whole prompt.
-      throw new Error(message(e).split(' failed: ').at(-1));
+      throw new Error(whyFailed(e) + kept);
     }
     say(name, `opened a session in Rex, in ${cwd}.`);
   }
 
   /** Opens the sessions the owner asked for in Rex. One that can't be opened goes back on its card with why. */
-  async function serveRex(live: Map<string, Running>): Promise<void> {
+  async function serveRex(live: Map<string, Running>, inRex: Set<string>): Promise<void> {
     for (const a of await boardCall<RexAsk[]>(deps.board, 'GET', '/api/rex-requests')) {
       const ref = (a.record && refOf(a.record)) ?? refIn(a.repo, a.number);
       const name = refString(ref);
@@ -692,10 +711,12 @@ export async function main(argv: string[], deps: ServiceDeps): Promise<number> {
         const repo = repoConfig(a.repo);
         if (!repo) throw new Error(`the Mac service doesn't serve ${a.repo}`);
         if (live.has(name) || (a.record && runningFor(a.record, live))) throw new Error('a Mac session is already working on it in the same worktree. Try again when it has finished.');
+        if (inRex.has(name)) throw new Error('it is already open in Rex.');
         await openInRex(repo, ref, a.record);
+        inRex.add(name);
       } catch (e) {
         warn(name, `couldn't open a session in Rex: ${message(e)}`);
-        if (!dryRun) await boardCall(deps.board, 'POST', '/api/rex-failed', { repo: a.repo, number: a.number, failure: ghWhy(e) });
+        if (!dryRun) await boardCall(deps.board, 'POST', '/api/rex-failed', { repo: a.repo, number: a.number, failure: whyFailed(e) });
       }
     }
   }
@@ -865,7 +886,7 @@ export async function main(argv: string[], deps: ServiceDeps): Promise<number> {
           done.push(`closed #${item.issue}`);
         }
       } catch (e) {
-        problems.push(`Couldn't ${choice} #${item.issue}: ${ghWhy(e)}`);
+        problems.push(`Couldn't ${choice} #${item.issue}: ${whyFailed(e)}`);
       }
     }
     say(p.repo, `carried out the answers to the proposal: ${done.join(', ') || 'nothing to do'}.`);
@@ -915,7 +936,7 @@ export async function main(argv: string[], deps: ServiceDeps): Promise<number> {
     const name = refString(ref);
     const env = await sessionEnv(repo, name);
     if (!env) return;
-    const cwd = await worktreeFor(repo, ref, false, `issue-${u.issue}`);
+    const cwd = await worktreeFor(repo, ref, false);
     const logPath = logPathFor(`${ref.owner}-${ref.repo}-${ref.n}`);
     const prompt = pickupPrompt(u.repo, u.issue, cwd, reason);
     if (dryRun) {
@@ -1023,8 +1044,11 @@ export async function main(argv: string[], deps: ServiceDeps): Promise<number> {
     let failed = false;
     let ripe = 0;
     let live: Map<string, Running> | null = null;
+    let inRex = new Set<string>();
     try {
-      live = runningSessions(await deps.ps(['-axww', '-o', 'pid=,etime=,args=']), config.claude);
+      const processes = await deps.ps(['-axww', '-o', 'pid=,etime=,args=']);
+      live = runningSessions(processes, config.claude);
+      inRex = openInRexNow(processes, config.claude);
     } catch (e) {
       failed = true;
       err(`Couldn't list the running processes (${message(e)}), so it can't tell which sessions are running; starting none this time.`);
@@ -1056,7 +1080,7 @@ export async function main(argv: string[], deps: ServiceDeps): Promise<number> {
       stopQuietOrLong(live);
       try {
         // Before the waiting answers, which a session in Rex takes with it.
-        await serveRex(live);
+        await serveRex(live, inRex);
       } catch (e) {
         failed = true;
         err(lookFailure(e, 'serve the requests to open a session in Rex'));

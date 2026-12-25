@@ -146,12 +146,9 @@ button.small { padding: 3px 10px; font-size: 13px; border-radius: 6px; border: 1
 .proposal-item { margin: 8px 0; }
 .proposal-item .reason { color: var(--muted); font-size: 14px; }
 .proposal-item .question { margin: 2px 0 0; }
-.gave-up-hint { margin: 6px 0; font-size: 14px; }
-.stuck-line { margin: 6px 0; font-size: 14px; }
+.gave-up-hint, .stuck-line, .rebase-line, .rex-failed { margin: 6px 0; font-size: 14px; }
 .stuck-line .confirm button { margin-left: 4px; }
-.rebase-line { margin: 6px 0; font-size: 14px; }
-.rex-waiting { color: var(--muted); }
-.rex-failed { margin: 6px 0; font-size: 14px; color: var(--muted); }
+.rex-waiting, .rex-failed { color: var(--muted); }
 
 /* The history page: Claude's statuses have a blue bar, the owner's answers an amber one, events are small and muted. */
 .history-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 16px; align-items: baseline; margin-bottom: 12px; }

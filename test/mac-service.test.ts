@@ -1,8 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { describe as describeAnswers } from '../cli/answers.ts';
-import type { Gh } from '../cli/gh.ts';
-import { loadConfig, main, runningSessions, transcriptCwd, type ServiceDeps, type SpawnOptions } from '../cli/mac-service.ts';
+import { CommandError, run as runCommand, whyFailed, type Gh } from '../cli/gh.ts';
+import { loadConfig, main, openInRexNow, runningSessions, transcriptCwd, type ServiceDeps, type SpawnOptions } from '../cli/mac-service.ts';
 import { GAVE_UP_ASK, SERVICE_WORKING_ASK, STOPPED_ASK, WORKING_ASK } from '../src/shared/names.ts';
 import type { AnswerRow, State, WorkRecord } from '../src/shared/work.ts';
 import type { Pickup, Proposal, Skip } from '../src/shared/backlog.ts';
@@ -362,7 +362,7 @@ class World {
     }
     if (/^api repos\/[^/]+\/[^/]+ -q \.default_branch$/.test(line)) return 'main\n';
     if (/^issue (edit|close) \d+ -R /.test(line)) {
-      if (this.ghRefuses.some((r) => line.includes(r))) throw new Error(`gh ${line} failed: HTTP 403`);
+      if (this.ghRefuses.some((r) => line.includes(r))) throw new CommandError('gh', [line], 'HTTP 403');
       return '';
     }
     throw new Error(`unexpected gh call: ${line}`);
@@ -371,7 +371,7 @@ class World {
   run = (program: string): Gh => async (args) => {
     if (program !== REX) throw new Error(`unexpected program: ${program}`);
     this.rexCalls.push(args);
-    if (this.rexError) throw new Error(`${program} ${args.join(' ')} failed: ${this.rexError}`);
+    if (this.rexError) throw new CommandError(program, args, this.rexError);
     return '';
   };
 
@@ -397,7 +397,7 @@ class World {
       throw new Error('git rev-parse failed: ');
     }
     if (rest[0] === 'worktree' && rest[1] === 'add') {
-      if (this.failWorktreeAdd) throw new Error('git worktree add failed: disk full');
+      if (this.failWorktreeAdd) throw new CommandError('git', ['worktree', 'add'], 'disk full');
       const b = rest.includes('-b') ? rest[rest.indexOf('-b') + 1]! : rest[rest.length - 1]!;
       const path = rest.find((a) => a.startsWith('/'))!;
       this.worktrees.get(clone)!.set(b, path);
@@ -542,6 +542,14 @@ describe('runningSessions', () => {
       ['acme/z#9', { pid: 3303, elapsedMs: ((2 * 24 + 3) * 3600 + 4 * 60 + 5) * 1000, sessionId: null }],
       ['acme/x backlog', { pid: 707, elapsedMs: 10_000, sessionId: sessionId(7) }],
     ]);
+  });
+});
+
+describe('whyFailed', () => {
+  it('never repeats the command, even when the command said nothing', async () => {
+    const e = await runCommand('/usr/bin/false')(['the private prompt']).catch((x: unknown) => x);
+    expect(whyFailed(e)).toBe('it ended with exit code 1 and no message');
+    expect(whyFailed(new CommandError('git', ['fetch'], 'a failed: b'))).toBe('a failed: b');
   });
 });
 
@@ -1606,6 +1614,32 @@ describe('opening a session in Rex', () => {
     await run(w, ['--once']);
     expect(w.rexCalls).toEqual([]);
     expect(w.board.rex[0]!.failure).toContain('a Mac session is already working on it');
+  });
+
+  it('opens no second one while the first is still open', async () => {
+    const w = asked();
+    await run(w, ['--once']);
+    const line = `  808 00:10 ${CLAUDE} --name ${w.rexCalls[0]!.at(-2)} ${w.rexCalls[0]!.at(-1)}`;
+    expect([...openInRexNow(line, CLAUDE)]).toEqual(['acme/x#5']);
+    expect([...runningSessions(line, CLAUDE)]).toEqual([]);
+    w.board.rex.push({ repo: 'acme/x', number: 5, failure: null });
+    await run(w, ['--once'], undefined, { ps: async () => line });
+    expect(w.rexCalls).toHaveLength(1);
+    expect(w.board.rex[0]!.failure).toBe('it is already open in Rex.');
+  });
+
+  it('tells the session to watch for answers, so none is started beside it', async () => {
+    const w = asked();
+    await run(w, ['--once']);
+    expect(w.rexCalls[0]!.at(-1)).toContain("start the pr-status skill's watcher for acme/x#5");
+  });
+
+  it('opens nothing in a clone that is not marked for Claude’s own account', async () => {
+    const w = asked();
+    // Unmarked after the service started, which leaves out clones that aren't marked.
+    await run(w, ['--once'], undefined, { ps: async () => { w.marked.delete(`${HOME}/code/x`); return ''; } });
+    expect(w.rexCalls).toEqual([]);
+    expect(w.board.rex[0]!.failure).toContain('is not marked claude.bot=true');
   });
 
   it('gives an issue a worktree of its own, and opens a PR that has no record', async () => {

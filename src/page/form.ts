@@ -42,6 +42,14 @@ export function afterRefusal(fresh: CardView, typedNote: string): FormState {
   return { ...initialForm(fresh), note: typedNote, touched: typedNote !== '' };
 }
 
+/**
+ * The form after a button press that isn't an answer. While the card is at the version the owner was filling in, the
+ * form stays as they left it; at a new version only the note is kept.
+ */
+export function afterPress(before: CardView, fresh: CardView, s: FormState | undefined): FormState {
+  return s && fresh.version === before.version ? s : afterRefusal(fresh, s?.note ?? '');
+}
+
 /** Why the form can't be sent as it stands, in words for the owner; null when it can. */
 export function formProblem(c: CardView, s: FormState): string | null {
   const offered = offersQuestions(c) && (c.questions.length > 0 || c.approval !== null);

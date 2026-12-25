@@ -14,7 +14,7 @@ import { GitHubRefused, type editComment, type postComment, type setLabels } fro
 import { keepErrors, keepRead, keptRead, startRefresh, type BacklogRead, type GithubRead } from './github-read-store.ts';
 import { addAnswer, answersFor, claim, claimComment, commentDone, commentFailed, commentGaveUp, commentsDue, confirm, endWork, findWork, giveUp, historyFor, historyOfRecord, importWork, openWork, serviceClaims, sessionStopped, setStatus, startAgain, unclaim, unclaimedAnswers, unclaimedOlderThan, type CommentDue, type ItemRef } from './store.ts';
 import { message } from '../shared/helpers.ts';
-import { DAY_MS, REX_REQUEST_EXPIRES_MS } from '../shared/names.ts';
+import type { RexState } from '../shared/rex.ts';
 import { askRex, rexFailed, rexRequests, takeRex, waitingRex } from './rex-store.ts';
 
 export type { BoardPage };
@@ -118,6 +118,11 @@ function queueLabels(env: Env, deps: ApiDeps, cards: CardView[], facts: Facts[])
   for (const w of labelWrites(env, deps, cards, facts)) deps.waitUntil(w);
 }
 
+/** What the cards need to offer "Open in Rex", with the repos of the Mac service's last look. */
+async function rexState(db: Env['DB'], look: Awaited<ReturnType<typeof lastLook>>): Promise<RexState> {
+  return { requests: await rexRequests(db), repos: look?.repos ?? [] };
+}
+
 /**
  * The board built from every open record and its answers. Without facts given, it uses the kept GitHub read
  * whatever its age, so an answer never waits on GitHub, or reads GitHub when there is none.
@@ -125,7 +130,7 @@ function queueLabels(env: Env, deps: ApiDeps, cards: CardView[], facts: Facts[])
 async function currentView(env: Env, deps: ApiDeps, given?: FactsResult): Promise<{ view: BoardView; records: WorkRecord[] }> {
   const { records, answers } = await openWork(env.DB);
   const got = given ?? (await keptRead(env.DB)) ?? (await deps.facts(env, records, []));
-  const rex = { requests: await rexRequests(env.DB), repos: (await lastLook(env.DB))?.repos ?? [] };
+  const rex = await rexState(env.DB, await lastLook(env.DB));
   return { view: buildView(records, answers, got.facts, got.errors, deps.now(), rex), records };
 }
 
@@ -258,7 +263,7 @@ async function board(env: Env, deps: ApiDeps): Promise<{ page: BoardPage; timing
   const githubStarted = Date.now();
   const read = await githubFor(env, deps, wanted);
   const githubMs = Date.now() - githubStarted;
-  const view = buildView(records, answers, read.facts, read.errors, nowDate, { requests: await rexRequests(env.DB), repos: look?.repos ?? [] });
+  const view = buildView(records, answers, read.facts, read.errors, nowDate, await rexState(env.DB, look));
 
   const byKey = new Map(read.facts.map((f) => [keyOf(f), f]));
   for (const r of records) {
@@ -300,10 +305,9 @@ function answerInput(b: Record<string, unknown>): AnswerInput {
 
 /** The owner asks for a Claude session on the item in Rex; the Mac service opens it at its next look. */
 async function openInRex(env: Env, deps: ApiDeps, ref: ItemRef): Promise<Response> {
-  const nowDate = deps.now();
   // Only the Mac service opens the session, so a request for a repo it doesn't serve would wait for nobody.
   const refused = (await lastLook(env.DB))?.repos.includes(ref.repo) ? null : `The Mac service doesn't serve ${ref.repo}, so it can't open a session there`;
-  if (refused === null) await askRex(env.DB, ref, nowDate.toISOString(), new Date(nowDate.getTime() - DAY_MS).toISOString());
+  if (refused === null) await askRex(env.DB, ref, deps.now());
   // Found by its key, not its record: a PR with no status written has a card too.
   const card = (await currentView(env, deps)).view.everything.find((c) => c.key === itemKey(ref.repo, ref.n)) ?? null;
   return refused === null ? json({ card }) : json({ error: refused, card }, 409);
@@ -468,7 +472,7 @@ export async function handleApi(req: Request, env: Env, who: Caller, deps: ApiDe
       return json(page);
     }
     if (path === '/api/service-claims') return json(await serviceClaims(env.DB));
-    if (path === '/api/rex-requests') return json(await waitingRex(env.DB, new Date(deps.now().getTime() - REX_REQUEST_EXPIRES_MS).toISOString()));
+    if (path === '/api/rex-requests') return json(await waitingRex(env.DB, deps.now()));
 
     const b = get ? {} : await readBody(req);
     if (BACKLOG.includes(path)) return json(await handleBacklog(path, env, deps, b, now));

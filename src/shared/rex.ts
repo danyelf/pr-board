@@ -25,16 +25,22 @@ export interface RexOffer {
   failure: string | null;
 }
 
-export const REX_EXPIRED = "The Mac service didn't get to it within an hour. Is the Mac awake?";
+export const REX_EXPIRED = "The Mac service didn't get to it in time. Is the Mac awake?";
+
+/** How long a request is kept, so its card can say what came of it. */
+export const REX_REQUEST_KEPT_MS = DAY_MS;
+
+const age = (r: RexRequest, now: Date): number => now.getTime() - Date.parse(r.askedAt);
+
+/** Whether the Mac service should still act on the request. */
+export const isWaiting = (r: RexRequest, now: Date): boolean => r.failure === null && age(r, now) < REX_REQUEST_EXPIRES_MS;
 
 /** What the card of the item with these numbers offers; null when the Mac service doesn't serve its repo. */
 export function rexOffer(state: RexState, repo: string, numbers: (number | null)[], now: Date): RexOffer | null {
   if (!state.repos.includes(repo)) return null;
-  const age = (r: RexRequest) => now.getTime() - Date.parse(r.askedAt);
   const last = state.requests
-    .filter((r) => r.repo === repo && numbers.includes(r.number) && age(r) < DAY_MS)
-    .sort((a, b) => age(a) - age(b))[0];
+    .filter((r) => r.repo === repo && numbers.includes(r.number) && age(r, now) < REX_REQUEST_KEPT_MS)
+    .sort((a, b) => age(a, now) - age(b, now))[0];
   if (!last) return { waitingSince: null, failure: null };
-  if (last.failure !== null) return { waitingSince: null, failure: last.failure };
-  return age(last) < REX_REQUEST_EXPIRES_MS ? { waitingSince: last.askedAt, failure: null } : { waitingSince: null, failure: REX_EXPIRED };
+  return isWaiting(last, now) ? { waitingSince: last.askedAt, failure: null } : { waitingSince: null, failure: last.failure ?? REX_EXPIRED };
 }

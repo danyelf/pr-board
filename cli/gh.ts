@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import { OWNER_LOGIN } from '../src/shared/config.ts';
+import { message } from '../src/shared/helpers.ts';
 
 /** Runs a command. `env`, when given, replaces the environment it runs in. */
 export type Gh = (args: string[], opts?: { cwd?: string; env?: NodeJS.ProcessEnv }) => Promise<string>;
@@ -27,12 +28,25 @@ export async function currentRepo(gh: Gh, cwd?: string): Promise<{ owner: string
   return { owner, repo };
 }
 
-/** Runs `command`, giving its output, or failing with what it wrote to stderr after "failed: ". */
+/** A command that failed. `why` is what it said, without the command itself, whose arguments can be long or private. */
+export class CommandError extends Error {
+  readonly why: string;
+  constructor(command: string, args: string[], why: string) {
+    super(`${command} ${args.join(' ')} failed: ${why}`);
+    this.why = why;
+  }
+}
+
+/** Why something failed, without the command when it was one. */
+export const whyFailed = (e: unknown): string => (e instanceof CommandError ? e.why : message(e));
+
+/** Runs `command`, giving its output, or failing with a CommandError. */
 export function run(command: string): Gh {
   return (args, opts) =>
     new Promise((resolve, reject) => {
       execFile(command, args, { cwd: opts?.cwd, env: opts?.env, maxBuffer: 64 * 1024 * 1024 }, (error, stdout, stderr) => {
-        if (error) reject(new Error(`${command} ${args.join(' ')} failed: ${stderr.trim() || error.message}`));
+        // With nothing on stderr, Node's own message is the whole command again, unless the command never ran (a text code).
+        if (error) reject(new CommandError(command, args, stderr.trim() || (typeof error.code === 'string' ? error.message : `it ended with ${error.signal ?? `exit code ${error.code}`} and no message`)));
         else resolve(stdout);
       });
     });

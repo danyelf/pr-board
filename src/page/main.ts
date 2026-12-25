@@ -4,7 +4,7 @@ import type { CardView } from '../shared/view.ts';
 import { drawBacklog, drawPickup, drawProposal, drawSessions, drawWaiting, initialProposalForm, type BacklogHandlers, type ProposalForm } from './backlog.ts';
 import { arrange, drawCard, showChanged, showError, showOpening, showRebasing, showSending, showStartingAgain, statusText, type CardHandlers } from './draw.ts';
 import { el } from './el.ts';
-import { afterRefusal, formProblem, initialForm, toAnswer, type FormState } from './form.ts';
+import { afterPress, afterRefusal, formProblem, initialForm, toAnswer, type FormState } from './form.ts';
 import { plan } from './merge.ts';
 
 const REFRESH_MS = 30_000;
@@ -84,7 +84,7 @@ async function postCard(
 
 /**
  * Posts a button press on a card that isn't the answer form (start again, rebase, open in Rex), then draws the card the board sends
- * back. Whatever the owner had typed in the note is kept. `what` finishes "The board refused to …".
+ * back. The form keeps what `afterPress` says. `what` finishes "The board refused to …".
  */
 async function pressButton(
   key: string,
@@ -102,7 +102,7 @@ async function pressButton(
   const { res, body } = reply;
   if ((res.status === 200 || res.status === 409) && body?.card) {
     remember(body.card);
-    const fresh = replaceCard(body.card, afterRefusal(body.card, forms.get(key)?.note ?? ''));
+    const fresh = replaceCard(body.card, afterPress(c, body.card, forms.get(key)));
     if (res.status === 409) showError(fresh, body.error ?? `The board refused to ${what}.`);
     layout();
     void refresh();
